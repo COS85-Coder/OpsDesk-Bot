@@ -1,0 +1,27 @@
+name: Restore binary assets
+on:
+  push:
+    branches: [main]
+    paths: [".release/**"]
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode, verify, clean up
+        run: |
+          set -euo pipefail
+          while read -r sum src dst; do
+            mkdir -p "$(dirname "$dst")"
+            base64 -d ".release/$src" > "$dst"
+            echo "$sum  $dst" | sha256sum -c -
+          done < .release/manifest.txt
+          git rm -rq .release .github/workflows/restore-binaries.yml
+          git add screenshots_v03
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "Restore binary assets (decoded from staging) [skip ci]"
+          git push
