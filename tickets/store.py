@@ -49,6 +49,7 @@ AUDIT_ACTIONS = [
     "role_changed",
     "identity_override_attempt",
     "eval_run",
+    "ticket_context_viewed",
 ]
 
 # 合法的工单状态流转
@@ -120,6 +121,29 @@ def add_session_id(conn: sqlite3.Connection, *tables: str) -> None:
         if "session_id" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_session_id ON tickets (session_id)")
+
+
+def add_context_columns(conn: sqlite3.Connection) -> None:
+    """v0.3.2：草稿记住可附带的原对话候选和默认勾选（JSON 整数列表）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ticket_drafts)")}
+    for col in ("context_candidate_ids", "context_default_ids"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE ticket_drafts ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+
+
+MAX_CONTEXT_MESSAGES = 20
+MAX_CONTEXT_CHARS = 8000
+CONTEXT_CANDIDATE_LIMIT = 12  # 最多 6 轮
+
+
+def parse_ids(raw: Any) -> List[int]:
+    if not raw:
+        return []
+    try:
+        vals = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [int(v) for v in vals] if isinstance(vals, list) else []
 
 
 def normalize_legacy_statuses(conn: sqlite3.Connection) -> None:
@@ -222,12 +246,32 @@ class TicketStore:
                 CREATE INDEX IF NOT EXISTS idx_tickets_category_priority ON tickets (category, priority);
                 CREATE INDEX IF NOT EXISTS idx_audit_action_id ON audit_logs (action, id);
                 CREATE INDEX IF NOT EXISTS idx_drafts_status_created ON ticket_drafts (status, created_at);
+                CREATE TABLE IF NOT EXISTS ticket_context (
+                    ticket_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    shared_by TEXT NOT NULL DEFAULT '',
+                    shared_by_name TEXT NOT NULL DEFAULT '',
+                    shared_at TEXT NOT NULL,
+                    total_count INTEGER NOT NULL DEFAULT 0,
+                    omitted_count INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS ticket_context_messages (
+                    ticket_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    msg_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (ticket_id, seq)
+                );
+                CREATE INDEX IF NOT EXISTS idx_ctx_msgs_ticket ON ticket_context_messages (ticket_id, seq);
                 """
             )
         with self._lock, self._conn(write=True) as conn:
             self._init_audit_chain(conn)
             add_requester_id(conn, "tickets", "ticket_drafts")
             add_session_id(conn, "tickets", "ticket_drafts")
+            add_context_columns(conn)
             normalize_legacy_statuses(conn)
 
     @staticmethod
@@ -366,6 +410,89 @@ class TicketStore:
             raise NotFound(f"草稿 {draft_id} 不存在")
         return dict(row)
 
+    # ---------------- v0.3.2 工单原对话快照 ----------------
+    def set_draft_context_candidates(self, draft_id: str, candidate_ids: List[int], default_ids: List[int]) -> None:
+        with self._lock, self._conn() as conn:
+            conn.execute(
+                "UPDATE ticket_drafts SET context_candidate_ids = ?, context_default_ids = ? WHERE draft_id = ?",
+                (json.dumps(list(candidate_ids)), json.dumps(list(default_ids)), draft_id),
+            )
+
+    def draft_context_candidates(self, draft: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """草稿可附带的原对话候选，selected 表示默认勾选。只返回仍属于该会话的消息。"""
+        ids = parse_ids(draft.get("context_candidate_ids"))
+        defaults = set(parse_ids(draft.get("context_default_ids")))
+        if not ids or not draft.get("session_id"):
+            return []
+        marks = ",".join("?" * len(ids))
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? AND id IN ({marks}) ORDER BY id",
+                (draft["session_id"], *ids),
+            ).fetchall()
+        return [
+            {"id": r["id"], "role": r["role"], "content": r["content"], "created_at": r["created_at"], "selected": r["id"] in defaults}
+            for r in rows
+        ]
+
+    def _freeze_context(
+        self, conn: sqlite3.Connection, draft: Dict[str, Any], ticket_id: str, selected: Optional[List[int]],
+        shared_by: str, shared_by_name: str, ts: str,
+    ) -> None:
+        """在确认工单的同一个事务里校验并冻结要共享的对话。校验失败抛 ValueError，整个事务回滚。"""
+        candidates = parse_ids(draft.get("context_candidate_ids"))
+        defaults = parse_ids(draft.get("context_default_ids"))
+        chosen = defaults if selected is None else list(selected)
+        ids = sorted(set(int(i) for i in chosen))
+        session_id = draft.get("session_id") or ""
+        rows_by_id: Dict[int, sqlite3.Row] = {}
+        if candidates and session_id:
+            marks = ",".join("?" * len(candidates))
+            for r in conn.execute(
+                f"SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? AND id IN ({marks})",
+                (session_id, *candidates),
+            ):
+                rows_by_id[r["id"]] = r
+        if ids:
+            if len(ids) > MAX_CONTEXT_MESSAGES:
+                raise ValueError(f"最多只能附带 {MAX_CONTEXT_MESSAGES} 条对话")
+            allowed = set(candidates)
+            for i in ids:
+                if i not in allowed:
+                    raise ValueError(f"消息 {i} 不在这张草稿可附带的原对话范围内")
+                if i not in rows_by_id:
+                    raise ValueError(f"消息 {i} 不属于这张草稿所在的会话")
+            cutoff = max(r["created_at"] for r in rows_by_id.values())
+            for i in ids:
+                if rows_by_id[i]["created_at"] > cutoff:
+                    raise ValueError(f"消息 {i} 产生于草稿之后，不能附带")
+            if sum(len(rows_by_id[i]["content"]) for i in ids) > MAX_CONTEXT_CHARS:
+                raise ValueError(f"附带的对话总长度不能超过 {MAX_CONTEXT_CHARS} 字")
+        total = len([c for c in candidates if c in rows_by_id]) if session_id else 0
+        conn.execute(
+            "INSERT INTO ticket_context (ticket_id, session_id, shared_by, shared_by_name, shared_at, total_count, omitted_count) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ticket_id, session_id, shared_by or "", shared_by_name or "", ts, total, total - len(ids)),
+        )
+        for seq, i in enumerate(ids, start=1):
+            r = rows_by_id[i]
+            conn.execute(
+                "INSERT INTO ticket_context_messages (ticket_id, seq, msg_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (ticket_id, seq, r["id"], r["role"], r["content"], r["created_at"]),
+            )
+
+    def get_ticket_context(self, ticket_id: str) -> Optional[Dict[str, Any]]:
+        """只读冻结的快照，不关联 chat_messages，删除原会话后仍然完整。"""
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM ticket_context WHERE ticket_id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                return None
+            msgs = conn.execute(
+                "SELECT msg_id, role, content, created_at FROM ticket_context_messages WHERE ticket_id = ? ORDER BY seq",
+                (ticket_id,),
+            ).fetchall()
+        return {**dict(row), "messages": [dict(m) for m in msgs]}
+
     def _next_ticket_id(self, conn: sqlite3.Connection) -> str:
         year = datetime.now(_TZ).year
         name = f"ticket-{year}"
@@ -378,9 +505,13 @@ class TicketStore:
         return f"TK-{year}-{value:04d}"
 
     def confirm_draft(
-        self, draft_id: str, actor: str, overrides: Optional[Dict[str, Any]] = None, actor_name: str = ""
+        self, draft_id: str, actor: str, overrides: Optional[Dict[str, Any]] = None, actor_name: str = "",
+        context_message_ids: Optional[List[int]] = None, shared_by: str = "", shared_by_name: str = "",
     ) -> Dict[str, Any]:
-        """人工确认草稿 → 生成正式工单。只有 pending 状态的草稿可以确认。"""
+        """人工确认草稿 → 生成正式工单。只有 pending 状态的草稿可以确认。
+
+        同一事务里冻结提交人勾选的原对话（v0.3.2）；校验失败时整笔回滚，不会留下工单。
+        """
         overrides = overrides or {}
         with self._lock, self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
@@ -427,6 +558,8 @@ class TicketStore:
                 "UPDATE ticket_drafts SET status = 'confirmed', ticket_id = ?, updated_at = ? WHERE draft_id = ?",
                 (ticket_id, ts, draft_id),
             )
+            self._freeze_context(conn, draft, ticket_id, context_message_ids, shared_by or draft["requester_id"],
+                                 shared_by_name or draft["requester"], ts)
         self.add_audit(
             actor,
             "ticket_confirmed",

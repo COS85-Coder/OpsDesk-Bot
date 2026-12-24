@@ -760,7 +760,7 @@ def test_assigned_team_agent_reads_linked_session_readonly(admin, make):
     assert t["assignee_team"] == IT
     agent = make("itguy", "agent", IT)
     r = agent("GET", f"/api/sessions/{sid}")
-    assert r.status_code == 200 and len(r.json()["messages"]) == 2
+    assert r.status_code == 404  # v0.3.2：处理人不再能读取别人的会话，改为读取工单的冻结快照
     # 只读：不能发言、不能删除
     assert agent("POST", "/api/chat", json={"message": "你好", "session_id": sid}).status_code == 404
     assert agent("POST", "/api/chat/stream", json={"message": "你好", "session_id": sid}).status_code == 404
@@ -778,7 +778,7 @@ def test_joint_team_agents_read_linked_session(make):
     t = a("POST", "/api/tickets/confirm", json={"draft_id": d["draft_id"], "category": "行政人事"}).json()["ticket"]
     assert t["assignee_team"] == "人力资源部 / 行政部"
     for who in (make("hr1", "agent", HR), make("office1", "agent", "行政部")):
-        assert who("GET", f"/api/sessions/{sid}").status_code == 200
+        assert who("GET", f"/api/sessions/{sid}").status_code == 404  # v0.3.2
 
 
 def test_other_team_agent_and_other_employee_cannot_read_linked_session(make):
@@ -800,6 +800,6 @@ def test_agent_department_change_applies_to_linked_session(admin, make):
     a = make("alice")
     sid, _ = _linked_ticket(a)
     agent = make("itguy", "agent", IT)
-    assert agent("GET", f"/api/sessions/{sid}").status_code == 200
+    assert agent("GET", f"/api/sessions/{sid}").status_code == 404  # v0.3.2
     admin("PATCH", f"/api/users/{agent.id}", json={"department": HR})
     assert agent("GET", f"/api/sessions/{sid}").status_code == 404
