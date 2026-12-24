@@ -15,6 +15,7 @@ const ACTIONS = {
   kb_doc_uploaded: "上传文档", kb_doc_deleted: "删除文档", settings_updated: "修改配置", session_deleted: "删除会话",
   login_success: "登录成功", login_failed: "登录失败", logout: "退出登录", password_changed: "修改密码",
   user_created: "新建用户", user_updated: "修改用户", user_disabled: "停用用户", role_changed: "变更角色", identity_override_attempt: "冒用身份", eval_run: "运行评测", ticket_context_viewed: "查看工单原对话",
+  ticket_replied: "工单回复", ticket_reopened: "重开工单",
 };
 const ROLES = {
   employee: ["员工", "dim", "提问、提交工单，只能看到自己的会话和工单。"],
@@ -285,11 +286,80 @@ async function loadTickets() {
   try {
     const { tickets: all } = await api("/api/tickets"); const [s, c, p] = ["#f-status", "#f-cat", "#f-pri"].map((x) => $(x).value);
     const rows = all.filter((t) => (!s || t.status === s) && (!c || t.category === c) && (!p || t.priority === p));
+    const overdue = all.filter((t) => t.overdue).length;
     $("#tickets-meta").textContent = `${rows.length} / ${all.length}`; $("#n-tickets").textContent = all.length || "";
-    $("#ticket-stats").innerHTML = Object.entries(TSTATUS).map(([k, v]) => `<div><b>${all.filter((t) => t.status === k).length}</b><span>${v[0]}</span></div>`).join("");
-    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details><button type="button" class="btn sm conv-btn" data-conv="${esc(t.id)}">查看共享的原对话</button></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length && (can("admin") || (ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department))) ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
+    $("#ticket-stats").innerHTML = Object.entries(TSTATUS).map(([k, v]) => `<div><b>${all.filter((t) => t.status === k).length}</b><span>${v[0]}</span></div>`).join("")
+      + `<div class="${overdue ? "warn" : ""}" title="超过首次响应时限仍未回复"><b>${overdue}</b><span>响应超时</span></div>`;
+    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th class="num">回复</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td class="nw">${tag(TSTATUS[t.status])}${t.overdue ? ' <span class="tag c-rose" title="超过首次响应时限仍未回复">超时</span>' : ""}</td><td class="num mono">${t.reply_count || ""}${t.internal_count ? `<small class="int-n" title="其中内部备注">+${t.internal_count}</small>` : ""}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act"><button type="button" class="btn sm" data-tk="${esc(t.id)}">${icon("reply")}详情</button>${NEXT[t.status].length && (can("admin") || (ME && ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department))) ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
   } catch (e) { toast(e.message); }
 }
+
+/* ---------- 工单详情（站内回复闭环） ---------- */
+let TK = null;
+const ROLE_NAME = { employee: "提交人", agent: "处理人", admin: "管理员", auditor: "审计员" };
+function slaText(t) {
+  if (!t.sla_due_at) return '<span class="dim">旧工单无时限</span>';
+  if (t.first_reply_at) return `<span class="c-green">已响应 ${time(t.first_reply_at)}</span>`;
+  if (t.status === "resolved" || t.status === "closed") return `<span class="c-green">已结束</span>`;
+  return t.overdue
+    ? `<span class="c-rose">已超时 · 应于 ${time(t.sla_due_at)} 前首次响应</span>`
+    : `<span class="dim">应于 ${time(t.sla_due_at)} 前首次响应</span>`;
+}
+function renderThread(d) {
+  const box = $("#tk-thread");
+  box.innerHTML = d.replies.length ? d.replies.map((r) => {
+    const who = ROLE_NAME[r.author_role] || r.author_role || "系统";
+    const me = (ME && r.author_id === ME.id) || (!ME && r.author_role === "admin");
+    return `<div class="rp${r.internal ? " int" : ""}${me ? " me" : ""}">
+      <div class="rp-h"><b>${esc(r.author_name || who)}</b><span class="tag c-${r.author_role === "employee" ? "cyan" : r.internal ? "amber" : "green"}">${who}</span>${r.internal ? '<span class="tag c-amber">仅内部可见</span>' : ""}<span class="mono dim">${time(r.created_at)}</span></div>
+      <div class="rp-b">${md(r.body)}</div></div>`;
+  }).join("") : `<div class="nil">还没有回复。${d.can_reply ? "在下面写下第一条。" : ""}</div>`;
+  $("#tk-form").hidden = !d.can_reply;
+  $("#tk-int-box").hidden = !d.can_internal;
+  $("#tk-note").textContent = d.is_team ? "发送后立即出现在提交人的工单进度里" : "发送后由受理团队跟进，回复会显示在这里";
+  $("#tk-text").placeholder = d.is_team ? "回复提交人，说明处理进展或结论…" : "补充说明，或反馈问题是否已解决…";
+}
+function renderTicket(d) {
+  TK = d; const t = d.ticket;
+  $("#tk-h").textContent = t.title; $("#tk-id").textContent = t.id;
+  $("#tk-state").innerHTML = tag(TSTATUS[t.status]) + (t.overdue ? ' <span class="tag c-rose">超时</span>' : "");
+  $("#tk-meta").innerHTML = [
+    ["提交人", esc(t.requester)], ["受理团队", esc(t.assignee_team)],
+    ["优先级", `<span class="badge ${t.priority}">${t.priority}</span>`],
+    ["创建时间", `<span class="mono">${time(t.created_at)}</span>`],
+    ["回复", `<span class="mono">${d.replies.length}</span> 条`], ["首次响应", slaText(t)],
+  ].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
+  const statusOk = can("admin") || (ME && ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department));
+  $("#tk-main").innerHTML = `<div class="tk-desc"><span class="dim">工单描述</span><pre>${esc(t.description)}</pre></div>
+    <div class="tk-ops"><button type="button" class="btn sm" data-conv="${esc(t.id)}">${icon("kb")}查看共享的原对话</button>
+    ${statusOk && NEXT[t.status].length ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</div>`;
+  renderThread(d);
+}
+async function refreshTicket(tid) {
+  try { renderTicket(await api("/api/tickets/" + encodeURIComponent(tid) + "/replies")); }
+  catch (e) { toast(e.message); }
+}
+async function openTicket(tid) {
+  const dlgEl = $("#tk-dlg");
+  TK = null; $("#tk-id").textContent = tid; $("#tk-h").textContent = "工单详情"; $("#tk-state").innerHTML = "";
+  $("#tk-meta").innerHTML = ""; $("#tk-main").innerHTML = ""; $("#tk-thread").innerHTML = '<div class="nil">正在读取…</div>'; $("#tk-form").hidden = true;
+  if (!dlgEl.open) dlgEl.showModal();
+  await refreshTicket(tid);
+}
+$("#tk-close").onclick = () => $("#tk-dlg").close();
+$("#tk-form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!TK) return;
+  const text = $("#tk-text").value.trim(); if (!text) return $("#tk-text").focus();
+  const btn = $("#tk-send"); btn.disabled = true;
+  try {
+    const r = await api("/api/tickets/" + encodeURIComponent(TK.ticket.id) + "/replies", { json: { body: text, internal: $("#tk-int").checked } });
+    $("#tk-text").value = ""; $("#tk-int").checked = false;
+    renderTicket(r);
+    toast(r.reopened ? "已回复，工单自动重开为处理中" : "回复已发送");
+    if ($("#ticket-table").children.length) loadTickets();
+  } catch (x) { toast(x.message); } finally { btn.disabled = false; }
+};
 
 async function openConversation(tid) {
   // 只读查看工单确认时冻结的原对话快照：只渲染文字，不读取会话本身，也不会切换或改动当前聊天会话
@@ -309,12 +379,66 @@ $("#conv-close").onclick = () => $("#conv-dlg").close();
 
 /* ---------- 知识库 ---------- */
 async function loadKb() {
+  loadGaps();
   try {
     const d = await api("/api/kb/docs"); $("#kb-meta").textContent = `${d.docs.length} 份文档 · ${d.total_sections} 个章节`; $("#n-docs").textContent = d.docs.length; $("#max-mb").textContent = d.max_upload_mb;
     $("#kb-table").innerHTML = `<table class="t"><thead><tr><th>文档</th><th>格式</th><th>来源</th><th class="num">章节</th><th class="num">字数</th><th class="num">大小</th><th>更新时间</th><th></th></tr></thead><tbody>${d.docs.map((x) => `<tr><td class="main">${esc(x.doc_name)}</td><td><span class="badge">${x.type.toUpperCase()}</span></td><td>${tag(x.source === "builtin" ? ["内置", "dim"] : ["已上传", "cyan"])}</td><td class="num mono">${x.section_count}</td><td class="num mono">${x.char_count.toLocaleString()}</td><td class="num mono nw">${size(x.size_bytes)}</td><td class="mono nw dim">${time(x.updated_at)}</td><td class="act"><button type="button" data-doc="${esc(x.doc_name)}">预览</button>${x.deletable ? `<button type="button" class="rm" data-rm="${esc(x.doc_name)}">删除</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
     for (const [n, m] of Object.entries(d.errors)) toast(n + "：" + m);
   } catch (e) { toast(e.message); }
 }
+/* ---------- 知识缺口（知识运营） ---------- */
+let GAP = null, GAP_DAYS = 30;
+function gapBars(series) {
+  const max = Math.max(1, ...series.map((s) => s.count));
+  return series.map((s) => `<i style="height:${Math.max(8, Math.round((s.count / max) * 100))}%" class="${s.count ? "" : "z"}" title="${s.date}：${s.count} 条"></i>`).join("");
+}
+function templateFor(c) {
+  return [
+    `# ${c.topic}（待补充）`, "",
+    `> 由 OpsDesk-Bot 知识缺口报告生成：最近 ${GAP.window_days} 天有 ${c.count} 次提问没能答上来。`,
+    "> 填完后按「知识库管理」上传，立即参与检索。", "",
+    "## 适用范围", "", "（适用人群、生效日期、与现有制度的关系）", "",
+    "## 规定", "", "（先给一句话结论，再补条件、金额、时限、审批人；回答会直接引用这里的原文）", "",
+    "## 常见问法", "", ...c.samples.map((q) => `- ${q}`), "",
+    "## 办理流程", "", "1. ", "",
+  ].join("\n");
+}
+function saveFile(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+function renderGaps(d) {
+  GAP = d;
+  const box = $("#gaps");
+  const win = `<select id="gap-days" aria-label="统计窗口">${[7, 30, 90].map((n) => `<option value="${n}"${n === d.window_days ? " selected" : ""}>近 ${n} 天</option>`).join("")}</select>`;
+  const head = `<div class="gaps-h"><div><b>知识缺口</b><span class="dim">最近 ${d.window_days} 天 ${d.total} 次提问没能答上来 · ${d.unique_questions} 种问法</span></div>
+    <div class="right">${win}</div></div>
+    <div class="gaps-trend"><span class="dim">近 ${d.series.length} 天拒答趋势</span><div class="gap-bars">${gapBars(d.series)}</div></div>`;
+  box.innerHTML = head + (d.clusters.length
+    ? `<div class="gaps-l">${d.clusters.map((c, i) => `<div class="gap">
+        <div class="gap-h2"><b>${esc(c.topic)}</b><span class="mono n">${c.count} 次</span>${c.variants > 1 ? `<span class="dim">${c.variants} 种问法</span>` : ""}<span class="mono dim">最后 ${time(c.last_seen)}</span></div>
+        <p class="gap-s">${c.samples.map((q) => esc(q)).join("<br>")}</p>
+        <div class="gap-m">${c.closest
+          ? `<span class="dim">最接近的现有章节：${esc(c.closest.doc_name)} · ${esc(c.closest.section_title)}</span><span class="mono ${c.closest.confidence >= c.closest.threshold ? "c-amber" : "c-rose"}">置信度 ${c.closest.confidence.toFixed(3)} / 阈值 ${c.closest.threshold}</span>`
+          : '<span class="dim">没有可用的相近章节</span>'}
+          <button type="button" class="btn sm" data-gap="${i}">${icon("file")}生成文档模板</button></div>
+      </div>`).join("")}</div><p class="gaps-n">${esc(d.advice)}这是历史记录，补完文档后旧的拒答不会自动清零。</p>`
+    : `<div class="nil">这段时间没有被拒答的问题，知识库覆盖得不错。</div>`);
+  const sel = $("#gap-days"); if (sel) sel.onchange = () => { GAP_DAYS = +sel.value; loadGaps(); };
+  box.querySelectorAll("[data-gap]").forEach((b) => (b.onclick = () => {
+    const c = GAP.clusters[+b.dataset.gap];
+    if (c) { saveFile(`知识缺口-${c.topic}.md`, templateFor(c)); toast("已下载模板，填完上传即可参与检索"); }
+  }));
+}
+async function loadGaps() {
+  const box = $("#gaps"); if (!box) return;
+  box.innerHTML = '<div class="gaps-h"><b>知识缺口</b><span class="dim">正在统计…</span></div>';
+  try { renderGaps(await api(`/api/kb/gaps?days=${GAP_DAYS}&limit=6`)); }
+  catch { box.innerHTML = ""; }
+}
+
 function upload(file, overwrite = false) {
   const row = document.createElement("div"); row.className = "upl"; row.innerHTML = `<span>${esc(file.name)}</span><span class="mono">0%</span><i></i>`; $("#uploads").prepend(row);
   const [, label, bar] = row.children, fail = (t) => { row.classList.add("bad"); label.textContent = t; };
@@ -370,6 +494,8 @@ function auditSummary(l) {
   if (l.action === "role_changed") return `<span class="mono">${esc(d.username)}</span> ${ROLES[d.before.role][0]} → ${ROLES[d.after.role][0]}`;
   if (/^user_|^password_/.test(l.action)) return `<span class="mono">${esc(d.username || l.actor)}</span>` + (d.method === "admin_reset" ? " 由管理员重置" : "");
   if (l.action === "ticket_context_viewed") return `${esc(l.target_id)} 显示 ${esc(d.shown)} 条，未共享 ${esc(d.omitted)} 条`;
+  if (l.action === "ticket_replied") return `${esc(l.target_id)} ${d.internal ? "内部备注" : "回复"} ${esc(d.chars)} 字：${esc(d.preview)}`;
+  if (l.action === "ticket_reopened") return `${esc(l.target_id)} ${TSTATUS[d.from]?.[0] || d.from} → ${TSTATUS[d.to]?.[0] || d.to}（${esc(d.reason || "")}）`;
   if (l.action === "eval_run") return '主评测 ${esc(d.main_passed)} / ${esc(d.main_total)}，保留测试 ${esc(d.holdout_passed)} / ${esc(d.holdout_total)}';
   if (l.action === "session_deleted") return esc(d.before?.title || l.target_id);
   if (l.action === "settings_updated") return `大模型${d.llm_active ? "启用" : "未启用"}，通知${d.webhook_enabled ? "启用" : "未启用"}`;
@@ -516,16 +642,24 @@ async function health() {
 }
 const counts = () => api("/api/tickets").then((d) => ($("#n-tickets").textContent = d.count || "")).catch(() => {});
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-doc],[data-q],[data-open],[data-del],[data-rm]"); if (!t) return; const d = t.dataset;
+  const t = e.target.closest("[data-doc],[data-q],[data-open],[data-del],[data-rm],[data-conv],[data-tk]"); if (!t) return; const d = t.dataset;
   if (d.doc) openDoc(d.doc, d.sec, t);
   else if (d.q) send(d.q);
   else if (d.open) openSession(d.open);
+  else if (d.tk) openTicket(d.tk);
   else if (d.del) { if (S.busy) return toast("请等当前回答结束"); if (!confirm("删除这个会话？已提交的工单和审计日志会保留。")) return; try { await api("/api/sessions/" + d.del + "?confirm=true", { method: "DELETE" }); if (d.del === S.id) newSession(); else loadSessions(); } catch (x) { toast(x.message); } }
   else if (d.conv) openConversation(d.conv);
   else if (d.rm) { if (!confirm(`删除 ${d.rm}？删除后将不再参与检索。`)) return; try { await api("/api/kb/doc/" + encodeURIComponent(d.rm) + "?confirm=true", { method: "DELETE" }); closeDoc(); loadKb(); health(); toast("已删除"); } catch (x) { toast(x.message); } }
 });
 document.addEventListener("change", async (e) => {
-  if (e.target.dataset.move && e.target.value) { try { await api(`/api/tickets/${e.target.dataset.move}/status`, { method: "PATCH", json: { status: e.target.value, actor: "服务台" } }); } catch (x) { toast(x.message); } loadTickets(); }
+  if (e.target.dataset.move && e.target.value) {
+    const tid = e.target.dataset.move;
+    try {
+      await api(`/api/tickets/${tid}/status`, { method: "PATCH", json: { status: e.target.value, actor: "服务台" } });
+      if ($("#tk-dlg").open && TK && TK.ticket.id === tid) await refreshTicket(tid);
+    } catch (x) { toast(x.message); }
+    loadTickets();
+  }
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.open && $("#app").classList.contains("open")) closeDoc(); });
 $$("nav button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
