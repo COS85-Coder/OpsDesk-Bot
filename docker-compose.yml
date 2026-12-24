@@ -1,0 +1,28 @@
+# OpsDesk-Bot 0.4.0
+#
+#   docker compose up -d          启动，浏览器打开 http://<主机>:8100
+#   docker compose logs opsdesk   首次启动的 admin 初始密码只在这里打印一次
+#   docker compose down           停止（数据在命名卷 opsdesk-data 里，不会丢）
+#
+# 默认启用本地账号登录：未启用登录时程序会拒绝监听非本机地址。
+# 只想在本机试玩，直接双击 一键启动.bat，不需要 Docker。
+
+services:
+  opsdesk:
+    build: .
+    image: opsdesk-bot:0.4.0
+    container_name: opsdesk-bot
+    restart: unless-stopped
+    ports:
+      - "8100:8100"
+    environment:
+      OPSDESK_AUTH_PROVIDER: local        # none 只允许本机访问
+      OPSDESK_TZ: Asia/Shanghai
+      OPSDESK_LOG_JSON: "1"               # 逐行 JSON 日志，便于采集
+      OPSDESK_COOKIE_SECURE: "0"          # 放在 HTTPS 反代后面时改成 1
+      # OPSDESK_METRICS_TOKEN: change-me  # 设置后可直接被 Prometheus 抓取
+    volumes:
+      - opsdesk-data:/data
+
+volumes:
+  opsdesk-data:

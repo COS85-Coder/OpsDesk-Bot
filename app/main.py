@@ -24,6 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from bot.engine import OpsDeskEngine
+from app import metrics as metrics_mod
+from kb.gaps import build_report as build_gap_report
 from kb.ingest import MAX_UPLOAD_BYTES, IngestError, TooLarge, sanitize_filename, save_upload
 from kb.retriever import REFUSAL_THRESHOLD, KnowledgeBase
 from notify.webhook import deliver
@@ -31,7 +33,8 @@ from tickets.auth import MAX_PASSWORD, AuthService, Locked, LoginFailed, User, a
 from tickets.settings import SettingsStore
 from tickets.store import (
     parse_ids,
-    _TZ, CATEGORIES, PRIORITIES, TEAM_SEP, TICKET_STATUSES, Conflict, NotFound, TicketStore, now_iso, with_name,
+    _TZ, CATEGORIES, FINISHED_STATUSES, MAX_REPLY_CHARS, PRIORITIES, SLA_HOURS, TEAM_SEP, TICKET_STATUSES,
+    Conflict, NotFound, TicketStore, now_iso, with_name,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -89,8 +92,60 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="OpsDesk-Bot", version="0.3.2", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
+app = FastAPI(title="OpsDesk-Bot", version="0.4.0", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# 结构化日志：OPSDESK_LOG_JSON=1 时每条请求输出一行 JSON，方便被 Loki / ELK 直接采集
+LOG_JSON = os.environ.get("OPSDESK_LOG_JSON", "").strip().lower() in ("1", "true", "yes", "on")
+METRICS_TOKEN = os.environ.get("OPSDESK_METRICS_TOKEN", "").strip()
+REQUEST_ID_HEADER = "x-request-id"
+
+
+class _JsonLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = getattr(record, "payload", None)
+        if payload is None:
+            payload = {"level": record.levelname, "logger": record.name, "message": record.getMessage()}
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _setup_logging() -> None:
+    if not LOG_JSON:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonLogFormatter())
+    log.handlers = [handler]
+    log.propagate = False
+    log.setLevel(logging.INFO)
+
+
+def _log_request(request: Request, status: int, ms: float, group: str) -> None:
+    """一行一条请求日志：只记路径分组和账号 ID，不记查询串与请求体，避免把敏感内容写进日志。"""
+    user = getattr(request.state, "user", None)
+    payload = {
+        "ts": now_iso(), "level": "INFO", "request_id": getattr(request.state, "request_id", ""),
+        "method": request.method, "group": group, "status": status, "ms": round(ms, 2),
+        "actor": user.id if user else "", "path": request.scope.get("path", ""),
+    }
+    if LOG_JSON:
+        log.info("request", extra={"payload": payload})
+    else:
+        log.debug("%s %s -> %s %.1fms", payload["method"], payload["path"], status, ms)
+
+
+def _group(path: str) -> str:
+    """把路径归到接口分组，避免指标标签数量随工单编号无限膨胀。"""
+    parts = [p for p in path.split("/") if p]
+    if not parts:
+        return "/"
+    if parts[0] == "api":
+        return "/api/" + (parts[1] if len(parts) > 1 else "")
+    if parts[0] == "static":
+        return "/static"
+    return "/" + parts[0]
+
+
+_setup_logging()
 
 
 def _same_origin(request: Request, origin: str) -> bool:
@@ -116,6 +171,24 @@ async def _json_body(request: Request) -> Dict[str, Any]:
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    """外层只做三件事：编号、计时、记录；权限判断仍在 _dispatch 里，保持单一入口。"""
+    started = time.perf_counter()
+    request.state.request_id = request.headers.get(REQUEST_ID_HEADER) or secrets.token_hex(8)
+    response = None
+    try:
+        response = await _dispatch(request, call_next)
+        return response
+    finally:
+        ms = (time.perf_counter() - started) * 1000
+        status = getattr(response, "status_code", 500)
+        group = _group(request.scope.get("path", ""))
+        metrics_mod.observe_http(request.method, status, group, ms)
+        _log_request(request, status, ms, group)
+        if response is not None:
+            response.headers.setdefault(REQUEST_ID_HEADER, request.state.request_id)
+
+
+async def _dispatch(request: Request, call_next):
     """统一入口：未启用登录时只拦截跨站写入；启用后依次检查登录、CSRF、初始密码、只读角色和身份冒用。
 
     新增的 /api/ 接口默认需要登录，不会因为漏写检查而公开。
@@ -296,6 +369,13 @@ class StatusRequest(BaseModel):
     note: Optional[str] = Field(default="", max_length=500)
 
 
+class ReplyRequest(BaseModel):
+    body: str = Field(..., min_length=1, max_length=MAX_REPLY_CHARS)
+    # 内部备注只在工单会话里对受理团队和管理员可见，不会进入提交人的进度页
+    internal: bool = False
+    actor: Optional[str] = Field(default=None, max_length=64)
+
+
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=MAX_PASSWORD)
@@ -339,10 +419,32 @@ def health() -> Dict[str, Any]:
         "chunks": len(eng.kb.chunks),
         "refusal_threshold": REFUSAL_THRESHOLD,
         "llm_enabled": get_settings().llm_config() is not None,
+        "sla_hours": SLA_HOURS,
     }
     if not auth_enabled():  # 这个接口不需要登录，多人模式下不公开服务器路径
         out["db_path"] = str(eng.store.db_path)
     return out
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(request: Request, token: str = Query(default="")) -> Response:
+    """Prometheus 抓取口。
+
+    启用登录后默认只允许管理员（用会话 Cookie），或配置 OPSDESK_METRICS_TOKEN 后由抓取端带 token；
+    单机模式下直接可读，因为本来就只有本机能访问。
+    """
+    if auth_enabled():
+        given = token or request.headers.get("x-metrics-token", "")
+        allowed = bool(METRICS_TOKEN) and secrets.compare_digest(given, METRICS_TOKEN)
+        if not allowed:
+            cookie = request.cookies.get(SESSION_COOKIE, "")
+            user = get_auth().authenticate(cookie) if cookie else None
+            if user is None or user.role != "admin":
+                raise HTTPException(
+                    status_code=401, detail="指标接口需要管理员登录，或提供正确的 OPSDESK_METRICS_TOKEN"
+                )
+    eng = get_engine()
+    return Response(metrics_mod.render(eng.store, eng.kb), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 # ---------------- 登录 ----------------
@@ -533,6 +635,7 @@ def chat(req: ChatRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
     _require_session(req.session_id, user, chatting=True)
     result = get_engine().chat(req.message, session_id=req.session_id, **_identity(req, user))
     _attach_draft_context(result, req.session_id)
+    metrics_mod.observe_chat(result.get("status", "unknown"))
     return result
 
 
@@ -552,6 +655,7 @@ def chat_stream(req: ChatRequest, user: Optional[User] = MEMBER) -> StreamingRes
                 if event == "final":
                     # 结果此时已落库并通过引用校验，再逐段发送；用户中途关闭页面也不会丢记录
                     _attach_draft_context(data, req.session_id)
+                    metrics_mod.observe_chat(data.get("status", "unknown"))
                     answer = data["answer"]
                     for i in range(0, len(answer), STREAM_CHUNK_CHARS):
                         yield _sse("delta", {"text": answer[i : i + STREAM_CHUNK_CHARS]})
@@ -619,6 +723,20 @@ def kb_docs(user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
         "total_chars": sum(d["char_count"] for d in docs), "errors": kb.errors,
         "max_upload_mb": MAX_UPLOAD_BYTES // 1024 // 1024,
     }
+
+
+@app.get("/api/kb/gaps")
+def kb_gaps(
+    days: int = Query(default=30, ge=1, le=180),
+    limit: int = Query(default=8, ge=1, le=30),
+    user: Optional[User] = ADMIN,
+) -> Dict[str, Any]:
+    """知识缺口报告：最近 N 天被拒答的问题，按主题聚类。
+
+    这是「知识运营」的入口：管理员据此判断该补哪份文档，而不是靠猜。
+    """
+    eng = get_engine()
+    return build_gap_report(eng.store, eng.kb, days=days, limit=limit)
 
 
 @app.get("/api/kb/doc/{doc_name}")
@@ -795,6 +913,34 @@ def list_drafts(status: Optional[str] = None, user: Optional[User] = ANY_ROLE) -
     return {"drafts": drafts}
 
 
+def _decorate_tickets(tickets: List[Dict[str, Any]], user: Optional[User] = None) -> List[Dict[str, Any]]:
+    """工单列表与详情统一补上回复统计和响应时限状态，前端不用再逐张查。
+
+    内部备注的条数只对本团队 / 管理员 / 审计员下发；提交人只看得到外部回复数，
+    不然「+1 内部备注」就等于告诉员工有人在背后写了点什么。
+    """
+    if not tickets:
+        return tickets
+    stats = get_engine().store.reply_stats([t["id"] for t in tickets])
+    now = now_iso()
+    for t in tickets:
+        s = stats.get(t["id"], {})
+        internal_ok = user is None or user.role in ("admin", "auditor") or _is_team_ticket(t, user)
+        t["reply_count"] = int(s.get("count", 0))
+        if internal_ok:
+            t["internal_count"] = int(s.get("internal", 0))
+        else:
+            t.pop("internal_count", None)
+        t["last_reply_at"] = s.get("last_at", "")
+        t["sla_due_at"] = t.get("sla_due_at") or ""
+        t["first_reply_at"] = t.get("first_reply_at") or ""
+        t["overdue"] = (
+            bool(t["sla_due_at"]) and not t["first_reply_at"]
+            and t["status"] not in FINISHED_STATUSES and t["sla_due_at"] < now
+        )
+    return tickets
+
+
 @app.get("/api/tickets")
 def list_tickets(
     status: Optional[str] = Query(default=None),
@@ -808,19 +954,83 @@ def list_tickets(
         raise HTTPException(status_code=422, detail=f"无效的分类：{category}")
     if priority and priority not in PRIORITIES:
         raise HTTPException(status_code=422, detail=f"无效的优先级：{priority}")
-    tickets = get_engine().store.list_tickets(
+    tickets = _decorate_tickets(get_engine().store.list_tickets(
         status, category, priority, requester_id=user.id if _own_only(user) else None,
         team=user.department if user and user.role == "agent" else None,
-    )
+    ), user)
     return {"tickets": tickets, "count": len(tickets)}
 
 
 @app.get("/api/tickets/{ticket_id}")
 def get_ticket(ticket_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     try:
-        return _get_ticket(ticket_id, user)
+        return _decorate_tickets([_get_ticket(ticket_id, user)], user)[0]
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+def _reply_view(ticket: Dict[str, Any], user: Optional[User]) -> Dict[str, Any]:
+    """谁能读内部备注、谁能回复，由服务端算好告诉前端，避免前端各自猜权限。"""
+    internal_ok = user is None or user.role in ("admin", "auditor") or _is_team_ticket(ticket, user)
+    mine = user is None or ticket["requester_id"] == user.id
+    team = user is None or user.role == "admin" or _is_team_ticket(ticket, user)
+    return {
+        "include_internal": internal_ok,
+        "can_reply": (mine or team) and ticket["status"] != "closed",
+        "can_internal": internal_ok and (user is None or user.role in ("agent", "admin")),
+        "is_requester": mine,
+        "is_team": team,
+    }
+
+
+@app.get("/api/tickets/{ticket_id}/replies")
+def list_ticket_replies(ticket_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    """工单会话。跨团队处理人看不到这张单（404），非本团队的内部备注也不会返回。"""
+    try:
+        ticket = _decorate_tickets([_get_ticket(ticket_id, user)], user)[0]
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    view = _reply_view(ticket, user)
+    replies = get_engine().store.list_replies(ticket_id, include_internal=view["include_internal"])
+    return {"ticket_id": ticket_id, "ticket": ticket, "replies": replies, **view}
+
+
+@app.post("/api/tickets/{ticket_id}/replies", status_code=201)
+def add_ticket_reply(ticket_id: str, req: ReplyRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
+    """提交人与受理团队在系统内对话。提交人在「已解决」后回复会自动重开为处理中。"""
+    try:
+        ticket = _get_ticket(ticket_id, user)
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    view = _reply_view(ticket, user)
+    if not (view["is_requester"] or view["is_team"]):
+        raise HTTPException(status_code=403, detail="只有提交人本人或受理团队可以回复这张工单")
+    if ticket["status"] == "closed":
+        raise HTTPException(status_code=409, detail="工单已关闭，无法继续回复；如果问题又出现，请重新提交一张工单")
+    if req.internal and not view["can_internal"]:
+        raise HTTPException(status_code=403, detail="内部备注仅受理团队和管理员可以填写")
+    role = user.role if user else "admin"
+    name = user.display_name if user else (req.actor or "本机用户")
+    try:
+        out = get_engine().store.add_reply(
+            ticket_id,
+            author_id=user.id if user else "",
+            author_name=name,
+            author_role=role,
+            body=req.body,
+            internal=req.internal,
+        )
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    metrics_mod.observe_reply()
+    ticket = _decorate_tickets([out["ticket"]], user)[0]
+    replies = get_engine().store.list_replies(ticket_id, include_internal=view["include_internal"])
+    return {"ok": True, "reply": out["reply"], "reopened": out["reopened"], "ticket": ticket,
+            "replies": replies, **_reply_view(ticket, user)}
 
 
 @app.get("/api/tickets/{ticket_id}/context")
