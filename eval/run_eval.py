@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 import time
@@ -59,7 +60,9 @@ def evaluate_case(engine: OpsDeskEngine, case: dict) -> dict:
         # 出处行号必须能在原文中对上
         for c in res.get("citations", [])[:1]:
             lines = (ROOT / "docs" / c["doc_name"]).read_text(encoding="utf-8").splitlines()
-            original = "\n".join(lines[c["line_start"] - 1 : c["line_end"]]).strip().replace("**", "")
+            original = "\n".join(lines[c["line_start"] - 1 : c["line_end"]]).strip()
+            # 只去掉加粗标记，保留脱敏号码里的星号（138****5678）
+            original = re.sub(r"(?<!\*)\*\*(?!\*)", "", original)
             if _norm(original) != _norm(c["snippet"]):
                 failures.append("出处行号与原文片段不一致")
         expected_summary = f"answered · {case['expected_doc']} · 含 {'/'.join(case.get('required_terms', []))}"

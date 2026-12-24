@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title OpsDesk-Bot v0.2.1
+title OpsDesk-Bot v0.3.0
 
 where python >nul 2>nul
 if %errorlevel% neq 0 (
@@ -39,8 +39,20 @@ rem 默认禁止访问本机和内网地址。要连接本机大模型（如 Oll
 rem set OPSDESK_ALLOW_PRIVATE_LLM=1
 rem set OPSDESK_ALLOW_PRIVATE_WEBHOOK=1
 
-echo [3/3] 正在启动 OpsDesk-Bot v0.2.1（http://127.0.0.1:8000）...
+rem 多人登录模式：删掉下一行开头的 rem 即可启用。首次启动时，本窗口会显示管理员 admin 的初始密码
+rem set OPSDESK_AUTH_PROVIDER=local
+
+rem 默认只有本机能访问。要让局域网内的同事访问，请先启用上面的多人登录，再删掉下面第二行开头的 rem
+set OPSDESK_HOST=127.0.0.1
+rem set OPSDESK_HOST=0.0.0.0
+if not "%OPSDESK_HOST%"=="127.0.0.1" if /i not "%OPSDESK_AUTH_PROVIDER%"=="local" (
+    echo [错误] 开放局域网访问前，必须先启用多人登录 OPSDESK_AUTH_PROVIDER=local。
+    pause
+    exit /b 1
+)
+
+echo [3/3] 正在启动 OpsDesk-Bot v0.3.0（http://127.0.0.1:8000）...
 echo 提示：关闭本窗口即可停止服务。
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
-".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+".venv\Scripts\python.exe" -m uvicorn app.main:app --host %OPSDESK_HOST% --port 8000
 pause

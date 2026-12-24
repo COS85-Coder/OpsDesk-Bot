@@ -5,7 +5,7 @@ import json
 import uuid
 from typing import Any, Dict, List, Optional
 
-from tickets.store import NotFound, TicketStore, now_iso
+from tickets.store import NotFound, TicketStore, add_requester_id, now_iso
 
 
 class SessionStore:
@@ -32,13 +32,16 @@ class SessionStore:
                 """
             )
 
-    def create(self, title: Optional[str] = None) -> Dict[str, Any]:
+        with base._lock, base._conn(write=True) as conn:
+            add_requester_id(conn, "chat_sessions")
+
+    def create(self, title: Optional[str] = None, requester_id: str = "") -> Dict[str, Any]:
         sid = "S-" + uuid.uuid4().hex[:12]
         ts = now_iso()
         with self.base._lock, self.base._conn() as conn:
             conn.execute(
-                "INSERT INTO chat_sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (sid, (title or "").strip()[:60] or "新会话", ts, ts),
+                "INSERT INTO chat_sessions (id, title, requester_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (sid, (title or "").strip()[:60] or "新会话", requester_id, ts, ts),
             )
         return self.get(sid)
 
@@ -52,11 +55,13 @@ class SessionStore:
             raise NotFound(f"会话 {session_id} 不存在")
         return dict(row)
 
-    def list(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list(self, limit: int = 50, owners: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """owners 为 None 时返回全部；否则只返回这些用户 ID 名下的会话。"""
+        where = "" if owners is None else f"WHERE s.requester_id IN ({','.join('?' * len(owners))}) "
         with self.base._conn() as conn:
             rows = conn.execute(
                 "SELECT s.*, (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count "
-                "FROM chat_sessions s ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?", (limit,)
+                f"FROM chat_sessions s {where}ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?", (*(owners or []), limit)
             ).fetchall()
         return [dict(r) for r in rows]
 

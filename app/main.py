@@ -4,9 +4,11 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 from datetime import datetime
@@ -14,7 +16,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Literal, Optional
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,8 +26,11 @@ from bot.engine import OpsDeskEngine
 from kb.ingest import MAX_UPLOAD_BYTES, IngestError, TooLarge, sanitize_filename, save_upload
 from kb.retriever import REFUSAL_THRESHOLD, KnowledgeBase
 from notify.webhook import deliver
+from tickets.auth import MAX_PASSWORD, AuthService, Locked, LoginFailed, User, auth_enabled, auth_provider, session_seconds
 from tickets.settings import SettingsStore
-from tickets.store import _TZ, CATEGORIES, PRIORITIES, TICKET_STATUSES, Conflict, NotFound, TicketStore, now_iso
+from tickets.store import (
+    _TZ, CATEGORIES, PRIORITIES, TEAM_SEP, TICKET_STATUSES, Conflict, NotFound, TicketStore, now_iso, with_name,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -36,21 +42,95 @@ STREAM_CHUNK_CHARS = 4
 
 log = logging.getLogger("opsdesk")
 
-app = FastAPI(title="OpsDesk-Bot", version="0.2.1", description="企业知识库 + 工单流转 Bot")
+SESSION_COOKIE, CSRF_COOKIE = "opsdesk_session", "opsdesk_csrf"
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+PUBLIC_API = ("/api/health", "/api/auth/login", "/api/auth/me")
+# 使用初始密码登录后，改密之前只能访问这几个接口
+PASSWORD_CHANGE_API = ("/api/auth/change-password", "/api/auth/logout")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    if auth_enabled():  # 启动时就创建管理员并显示初始密码，不等第一次访问；配置写错也在这里直接报错
+        await run_in_threadpool(get_auth)
+    yield
+
+
+app = FastAPI(title="OpsDesk-Bot", version="0.3.0", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+
+def _same_origin(request: Request, origin: str) -> bool:
+    try:
+        return urlsplit(origin).netloc == request.headers.get("host")
+    except ValueError:
+        return False
+
+
+def _deny(status: int, detail: str, **extra: Any) -> JSONResponse:
+    return JSONResponse({"detail": detail, **extra}, status_code=status)
+
+
+async def _json_body(request: Request) -> Dict[str, Any]:
+    if "json" not in request.headers.get("content-type", ""):
+        return {}
+    try:
+        body = json.loads(await request.body())
+    except (ValueError, RecursionError):
+        return {}  # 格式错误交给接口自己返回 422
+    return body if isinstance(body, dict) else {}
+
+
 @app.middleware("http")
-async def same_origin_writes(request: Request, call_next):
-    """拒绝其他网站的页面在用户浏览器里悄悄调用本机接口（例如改 Webhook 地址）。"""
-    origin = request.headers.get("origin")
-    if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
-        if urlsplit(origin).netloc != request.headers.get("host"):
-            return JSONResponse({"detail": "不允许跨站请求"}, status_code=403)
-    return await call_next(request)
+async def guard(request: Request, call_next):
+    """统一入口：未启用登录时只拦截跨站写入；启用后依次检查登录、CSRF、初始密码、只读角色和身份冒用。
+
+    新增的 /api/ 接口默认需要登录，不会因为漏写检查而公开。
+    """
+    path = request.scope["path"]  # 不用 request.url.path：它受 Host 请求头影响，可能被伪造
+    origin, unsafe = request.headers.get("origin"), request.method not in SAFE_METHODS
+    same = bool(origin) and _same_origin(request, origin)
+    cross_site = unsafe and bool(origin) and not same
+    if not auth_enabled() or not path.startswith("/api/"):
+        # 拒绝其他网站的页面在用户浏览器里悄悄调用本机接口（例如改 Webhook 地址）
+        return _deny(403, "不允许跨站请求") if cross_site else await call_next(request)
+
+    auth = await run_in_threadpool(get_auth)
+    token = request.cookies.get(SESSION_COOKIE, "")
+    user = await run_in_threadpool(auth.authenticate, token) if token else None
+    request.state.user = user
+    if path in PUBLIC_API:
+        if cross_site:
+            return _deny(403, "不允许跨站请求")
+    else:
+        if user is None:
+            return _deny(401, "请先登录")
+        if unsafe and not same and not auth.valid_csrf(token, request.headers.get("x-csrf-token")):
+            return _deny(403, "请求校验失败，请刷新页面后重试")
+        if user.must_change_password and path not in PASSWORD_CHANGE_API:
+            return _deny(403, "请先修改初始密码", code="password_change_required")
+        if unsafe:
+            body = request.state.json_body = await _json_body(request)
+            await run_in_threadpool(_check_identity, user, path, body)
+            if user.role == "auditor" and not path.startswith("/api/auth/"):
+                return _deny(403, "审计员只能查看，不能修改")
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+def _check_identity(user: User, path: str, body: Dict[str, Any]) -> None:
+    """请求里自带的身份一律不采用；与登录账号不符时留下审计记录。"""
+    for field in ("requester", "actor"):
+        value = body.get(field)
+        claimed = str(value).strip() if value is not None else ""
+        if claimed and claimed not in (user.id, user.username, user.display_name):
+            _audit(user, "", "identity_override_attempt", None, {"field": field, "attempted": claimed[:200], "path": path})
 
 
 _engine: Optional[OpsDeskEngine] = None
 _settings: Optional[SettingsStore] = None
+_auth: Optional[AuthService] = None
 _init_lock = threading.Lock()
 _kb_write_lock = threading.Lock()
 _eval_lock = threading.Lock()
@@ -73,6 +153,61 @@ def get_settings() -> SettingsStore:
     get_engine()
     assert _settings is not None
     return _settings
+
+
+def get_auth() -> AuthService:
+    global _auth
+    engine, settings = get_engine(), get_settings()
+    with _init_lock:
+        if _auth is None or _auth.base is not engine.store:
+            auth = AuthService(engine.store, settings)
+            auth.bootstrap()
+            _auth = auth
+        return _auth
+
+
+# ---------------- 身份与权限 ----------------
+def current_user(request: Request) -> Optional[User]:
+    """未启用登录时返回 None，各接口保持单机行为。"""
+    if not auth_enabled():
+        return None
+    user = getattr(request.state, "user", None)
+    if user is None:
+        raise HTTPException(status_code=401, detail="请先登录")
+    return user
+
+
+def allow(*roles: str):
+    def check(user: Optional[User] = Depends(current_user)) -> Optional[User]:
+        if user and user.role not in roles:
+            raise HTTPException(status_code=403, detail="没有权限执行这个操作")
+        return user
+
+    return check
+
+
+ANY_ROLE = Depends(current_user)
+MEMBER = Depends(allow("employee", "agent", "admin"))
+REVIEWER = Depends(allow("auditor", "admin"))
+ADMIN = Depends(allow("admin"))
+
+
+def require_confirm(request: Request, user: Optional[User]) -> None:
+    """敏感操作要带 confirm=true（网址参数或 JSON 字段）。单机模式下带不带都可以。"""
+    if user is None or request.query_params.get("confirm", "").lower() in ("true", "1"):
+        return
+    if getattr(request.state, "json_body", {}).get("confirm") is not True:
+        raise HTTPException(status_code=422, detail="这是敏感操作，需要带上 confirm=true 确认")
+
+
+def _audit(user: Optional[User], fallback: str, action: str, target: Optional[str], detail: Dict[str, Any]) -> None:
+    get_engine().store.add_audit(
+        user.id if user else fallback, action, target, with_name(detail, user.display_name if user else "")
+    )
+
+
+def _own_only(user: Optional[User]) -> bool:
+    return user is not None and user.role in ("employee", "agent")
 
 
 class ChatRequest(BaseModel):
@@ -99,6 +234,7 @@ class WebhookSettings(BaseModel):
 
 
 class SettingsRequest(BaseModel):
+    confirm: Optional[bool] = None
     llm: Optional[LLMSettings] = None
     webhook: Optional[WebhookSettings] = None
 
@@ -125,6 +261,33 @@ class StatusRequest(BaseModel):
     note: Optional[str] = Field(default="", max_length=500)
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=MAX_PASSWORD)
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str = Field(..., max_length=MAX_PASSWORD)
+    new_password: str = Field(..., max_length=MAX_PASSWORD)
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(..., max_length=32)
+    display_name: str = Field(..., max_length=32)
+    department: str = Field(default="", max_length=64)
+    role: str = "employee"
+    password: Optional[str] = Field(default=None, max_length=MAX_PASSWORD)
+
+
+class UserPatchRequest(BaseModel):
+    display_name: Optional[str] = Field(default=None, max_length=32)
+    department: Optional[str] = Field(default=None, max_length=64)
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, max_length=MAX_PASSWORD)
+    confirm: Optional[bool] = None
+
+
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
@@ -134,35 +297,165 @@ def index() -> FileResponse:
 def health() -> Dict[str, Any]:
     eng = get_engine()
     eng.kb.maybe_reload()
-    return {
+    out = {
         "status": "ok",
         "version": app.version,
         "docs_loaded": len(eng.kb.list_docs()),
         "chunks": len(eng.kb.chunks),
         "refusal_threshold": REFUSAL_THRESHOLD,
         "llm_enabled": get_settings().llm_config() is not None,
-        "db_path": str(eng.store.db_path),
     }
+    if not auth_enabled():  # 这个接口不需要登录，多人模式下不公开服务器路径
+        out["db_path"] = str(eng.store.db_path)
+    return out
+
+
+# ---------------- 登录 ----------------
+def _set_cookies(response: Response, user: User) -> None:
+    token = get_auth().issue_token(user)
+    common = {"max_age": session_seconds(), "samesite": "lax", "path": "/",
+              "secure": os.environ.get("OPSDESK_COOKIE_SECURE", "").strip() == "1"}
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, **common)
+    response.set_cookie(CSRF_COOKIE, get_auth().csrf_token(token), httponly=False, **common)
+
+
+def _me(user: Optional[User]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"authenticated": user is not None, "provider": auth_provider()}
+    return {**out, "user": user.public()} if user else out
+
+
+def _require_local() -> None:
+    if not auth_enabled():
+        raise HTTPException(status_code=404, detail="当前是单机模式，没有启用登录")
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> Dict[str, Any]:
+    return _me(getattr(request.state, "user", None))
+
+
+@app.post("/api/auth/login", dependencies=[Depends(_require_local)])
+def auth_login(req: LoginRequest, request: Request, response: Response) -> Dict[str, Any]:
+    ip = request.client.host if request.client else "unknown"
+    try:
+        user = get_auth().login(req.username, req.password, ip, request.headers.get("user-agent", ""))
+    except Locked as e:
+        raise HTTPException(status_code=429, detail=str(e), headers={"Retry-After": str(e.retry_after)})
+    except LoginFailed as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    _set_cookies(response, user)
+    return _me(user)
+
+
+@app.post("/api/auth/logout", dependencies=[Depends(_require_local)])
+def auth_logout(response: Response, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    _audit(user, "", "logout", user.id, {"username": user.username})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/change-password", dependencies=[Depends(_require_local)])
+def auth_change_password(req: ChangePasswordRequest, response: Response, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    try:
+        updated = get_auth().change_password(user, req.old_password, req.new_password)
+    except Locked as e:
+        raise HTTPException(status_code=429, detail=str(e), headers={"Retry-After": str(e.retry_after)})
+    except (LoginFailed, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    _set_cookies(response, updated)  # 其他设备上的登录全部失效，当前页面继续可用
+    return _me(updated)
+
+
+# ---------------- 用户管理 ----------------
+@app.get("/api/users", dependencies=[Depends(_require_local)])
+def list_users(user: Optional[User] = ADMIN) -> Dict[str, Any]:
+    users = [u.public() for u in get_auth().users.list()]
+    return {"users": users, "count": len(users)}
+
+
+@app.post("/api/users", status_code=201, dependencies=[Depends(_require_local)])
+def create_user(req: UserCreateRequest, user: Optional[User] = ADMIN) -> Dict[str, Any]:
+    generated = None if req.password else secrets.token_urlsafe(12)
+    try:
+        created = get_auth().users.create(
+            username=req.username, display_name=req.display_name, department=req.department, role=req.role,
+            password=req.password or generated,
+        )
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    _audit(user, "", "user_created", created.id, {"username": created.username, "after": _profile(created)})
+    out: Dict[str, Any] = {"ok": True, "user": created.public()}
+    if generated:
+        out["initial_password"] = generated  # 只在这一次返回
+    return out
+
+
+def _profile(u: User) -> Dict[str, Any]:
+    return {"display_name": u.display_name, "department": u.department, "role": u.role, "is_active": u.is_active}
+
+
+@app.patch("/api/users/{user_id}", dependencies=[Depends(_require_local)])
+def patch_user(user_id: str, req: UserPatchRequest, request: Request, user: Optional[User] = ADMIN) -> Dict[str, Any]:
+    users = get_auth().users
+    try:
+        target = users.get(user_id)
+        if req.password is not None and target.id == user.id:
+            raise HTTPException(status_code=409, detail="修改自己的密码请使用「改密」，需要验证当前密码")
+        if (req.role is not None and req.role != target.role) or (req.is_active is False and target.is_active):
+            require_confirm(request, user)
+        before, after = users.update(
+            user_id, display_name=req.display_name, department=req.department, role=req.role,
+            is_active=req.is_active, password=req.password,
+        )
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    change = {"username": after.username, "before": _profile(before), "after": _profile(after)}
+    if before.role != after.role:
+        _audit(user, "", "role_changed", after.id, change)
+    if before.is_active and not after.is_active:
+        _audit(user, "", "user_disabled", after.id, change)
+    if (before.display_name, before.department) != (after.display_name, after.department) or after.is_active > before.is_active:
+        _audit(user, "", "user_updated", after.id, change)
+    if req.password is not None:
+        _audit(user, "", "password_changed", after.id, {"username": after.username, "method": "admin_reset"})
+    return {"ok": True, "user": after.public()}
 
 
 @app.get("/api/docs")
-def list_docs() -> Dict[str, Any]:
+def list_docs(user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     docs = get_engine().kb.list_docs()
     return {"docs": docs, "total_chunks": sum(d["chunk_count"] for d in docs)}
 
 
-def _require_session(session_id: Optional[str]) -> None:
-    if session_id:
-        try:
-            get_engine().sessions.get(session_id)
-        except NotFound as e:
-            raise HTTPException(status_code=404, detail=str(e))
+def _require_session(session_id: Optional[str], user: Optional[User], *, chatting: bool = False) -> None:
+    """别人的会话和不存在的会话返回同样的 404。管理员能查看全部，但不能在别人的会话里发言。"""
+    if not session_id:
+        return
+    try:
+        owner = get_engine().sessions.get(session_id)["requester_id"]
+        if user and owner != user.id and not (user.role == "admin" and (not chatting or owner == "")):
+            raise NotFound(f"会话 {session_id} 不存在")
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+def _identity(req: ChatRequest, user: Optional[User]) -> Dict[str, str]:
+    if user:
+        return {"requester": user.display_name, "requester_id": user.id}
+    return {"requester": req.requester or "匿名用户"}
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest) -> Dict[str, Any]:
-    _require_session(req.session_id)
-    return get_engine().chat(req.message, req.requester or "匿名用户", req.session_id)
+def chat(req: ChatRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
+    _require_session(req.session_id, user, chatting=True)
+    return get_engine().chat(req.message, session_id=req.session_id, **_identity(req, user))
 
 
 def _sse(event: str, data: Dict[str, Any]) -> str:
@@ -170,14 +463,14 @@ def _sse(event: str, data: Dict[str, Any]) -> str:
 
 
 @app.post("/api/chat/stream")
-def chat_stream(req: ChatRequest) -> StreamingResponse:
+def chat_stream(req: ChatRequest, user: Optional[User] = MEMBER) -> StreamingResponse:
     """SSE：trace × N → delta × N → final → done。异常时发送 error，再发送 done。"""
-    _require_session(req.session_id)
+    _require_session(req.session_id, user, chatting=True)
     engine = get_engine()
 
     def events() -> Iterator[str]:
         try:
-            for event, data in engine.run(req.message, req.requester or "匿名用户", req.session_id):
+            for event, data in engine.run(req.message, session_id=req.session_id, **_identity(req, user)):
                 if event == "final":
                     # 结果此时已落库并通过引用校验，再逐段发送；用户中途关闭页面也不会丢记录
                     answer = data["answer"]
@@ -198,26 +491,38 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
 
 # ---------------- 会话 ----------------
 @app.get("/api/sessions")
-def list_sessions() -> Dict[str, Any]:
-    return {"sessions": get_engine().sessions.list()}
+def list_sessions(scope: Literal["own", "all"] = "own", user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    """默认只列自己的会话；管理员还能看到启用登录之前的旧会话，scope=all 时列出全部。"""
+    owners = None
+    if user:
+        if scope == "all" and user.role != "admin":
+            raise HTTPException(status_code=403, detail="没有权限执行这个操作")
+        owners = None if scope == "all" else [user.id, ""] if user.role == "admin" else [user.id]
+    return {"sessions": get_engine().sessions.list(owners=owners)}
 
 
 @app.post("/api/sessions", status_code=201)
-def create_session(req: Optional[SessionRequest] = None) -> Dict[str, Any]:
-    return get_engine().sessions.create(req.title if req else None)
+def create_session(req: Optional[SessionRequest] = None, user: Optional[User] = MEMBER) -> Dict[str, Any]:
+    return get_engine().sessions.create(req.title if req else None, user.id if user else "")
 
 
 @app.get("/api/sessions/{session_id}")
-def get_session(session_id: str) -> Dict[str, Any]:
-    _require_session(session_id)
+def get_session(session_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    _require_session(session_id, user)
     sessions = get_engine().sessions
     return {**sessions.get(session_id), "messages": sessions.messages(session_id)}
 
 
 @app.delete("/api/sessions/{session_id}")
-def delete_session(session_id: str) -> Dict[str, Any]:
-    _require_session(session_id)
-    get_engine().sessions.delete(session_id)
+def delete_session(session_id: str, request: Request, user: Optional[User] = MEMBER) -> Dict[str, Any]:
+    _require_session(session_id, user)
+    require_confirm(request, user)
+    sessions = get_engine().sessions
+    before = sessions.get(session_id)
+    sessions.delete(session_id)
+    if user:
+        _audit(user, "", "session_deleted", session_id, {
+            "before": {k: before[k] for k in ("title", "requester_id", "message_count")}, "after": None})
     return {"ok": True}
 
 
@@ -227,7 +532,7 @@ def _doc_row(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @app.get("/api/kb/docs")
-def kb_docs() -> Dict[str, Any]:
+def kb_docs(user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     kb = get_engine().kb
     docs = [_doc_row(d) for d in kb.doc_catalog()]
     return {
@@ -238,7 +543,7 @@ def kb_docs() -> Dict[str, Any]:
 
 
 @app.get("/api/kb/doc/{doc_name}")
-def kb_doc(doc_name: str) -> Dict[str, Any]:
+def kb_doc(doc_name: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     doc = get_engine().kb.get_document(doc_name)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"文档 {doc_name} 不存在")
@@ -246,9 +551,10 @@ def kb_doc(doc_name: str) -> Dict[str, Any]:
 
 
 @app.post("/api/kb/upload", status_code=201)
-def kb_upload(file: UploadFile = File(...), overwrite: bool = Form(default=False)) -> Dict[str, Any]:
-    engine = get_engine()
-    kb = engine.kb
+def kb_upload(
+    file: UploadFile = File(...), overwrite: bool = Form(default=False), user: Optional[User] = ADMIN
+) -> Dict[str, Any]:
+    kb = get_engine().kb
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     try:
         name = sanitize_filename(file.filename or "")
@@ -267,77 +573,108 @@ def kb_upload(file: UploadFile = File(...), overwrite: bool = Form(default=False
     except IngestError as e:
         raise HTTPException(status_code=422, detail=str(e))
     doc = next(d for d in kb.doc_catalog() if d["doc_name"].lower() == name.lower())
-    engine.store.add_audit("知识库管理员", "kb_doc_uploaded", doc["doc_name"],
-                           {"section_count": doc["section_count"], "size_bytes": doc["size_bytes"], "overwrite": bool(existing)})
+    _audit(user, "知识库管理员", "kb_doc_uploaded", doc["doc_name"],
+           {"section_count": doc["section_count"], "size_bytes": doc["size_bytes"], "overwrite": bool(existing)})
     return {"ok": True, "doc": _doc_row(doc)}
 
 
 @app.delete("/api/kb/doc/{doc_name}")
-def kb_delete(doc_name: str) -> Dict[str, Any]:
-    engine = get_engine()
-    kb = engine.kb
+def kb_delete(doc_name: str, request: Request, user: Optional[User] = ADMIN) -> Dict[str, Any]:
+    kb = get_engine().kb
     with _kb_write_lock:
         doc = next((d for d in kb.doc_catalog() if d["doc_name"] == doc_name), None)
         if doc is None:
             raise HTTPException(status_code=404, detail=f"文档 {doc_name} 不存在")
         if not doc["deletable"]:
             raise HTTPException(status_code=403, detail="内置文档不能删除")
+        require_confirm(request, user)
         # doc_name 来自索引清单而不是用户输入，因此不会越出上传目录
         (kb.uploads_dir / doc["doc_name"]).unlink(missing_ok=True)
         kb.reload()
-    engine.store.add_audit("知识库管理员", "kb_doc_deleted", doc_name, {"section_count": doc["section_count"]})
+    detail: Dict[str, Any] = {"section_count": doc["section_count"]}
+    if user:
+        detail.update(before={k: doc[k] for k in ("doc_name", "section_count", "char_count", "size_bytes")}, after=None)
+    _audit(user, "知识库管理员", "kb_doc_deleted", doc_name, detail)
     return {"ok": True}
 
 
 # ---------------- 设置 ----------------
 @app.get("/api/settings")
-def read_settings() -> Dict[str, Any]:
+def read_settings(user: Optional[User] = ADMIN) -> Dict[str, Any]:
     return get_settings().public()
 
 
 @app.post("/api/settings")
-def save_settings(req: SettingsRequest) -> Dict[str, Any]:
+def save_settings(req: SettingsRequest, request: Request, user: Optional[User] = ADMIN) -> Dict[str, Any]:
+    require_confirm(request, user)
+    before = get_settings().public()
     llm = req.llm.model_dump() if req.llm else None
     hook = req.webhook.model_dump() if req.webhook else None
     try:
         out = get_settings().update(llm, hook)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    get_engine().store.add_audit(
-        "管理员", "settings_updated", None,
-        {"llm_active": out["llm"]["active"], "llm_model": out["llm"]["model"], "webhook_enabled": out["webhook"]["enabled"],
-         "webhook_type": out["webhook"]["type"]},
-    )
+    detail: Dict[str, Any] = {
+        "llm_active": out["llm"]["active"], "llm_model": out["llm"]["model"], "webhook_enabled": out["webhook"]["enabled"],
+        "webhook_type": out["webhook"]["type"],
+    }
+    if user:  # public() 里的 Key 和 Webhook 地址都已打码
+        detail.update(before={k: before[k] for k in ("llm", "webhook")}, after={k: out[k] for k in ("llm", "webhook")})
+    _audit(user, "管理员", "settings_updated", None, detail)
     return out
 
 
 @app.post("/api/settings/test-webhook")
-def test_webhook() -> Dict[str, Any]:
+def test_webhook(user: Optional[User] = ADMIN) -> Dict[str, Any]:
     sample = {
         "id": "TK-TEST", "title": "这是一条测试通知，无需处理", "category": "其他", "priority": "P3",
         "assignee_team": "综合服务台", "description": "收到这条消息，说明 OpsDesk-Bot 的 Webhook 已接通。",
         "requester": "OpsDesk-Bot", "status": "open", "created_at": now_iso(),
     }
     result = deliver(get_settings().webhook(), sample, force=True)
-    get_engine().store.add_audit("管理员", "webhook_test", None, result)
+    _audit(user, "管理员", "webhook_test", None, result)
     return result
 
 
+def _get_draft(draft_id: str, user: Optional[User]) -> Dict[str, Any]:
+    draft = get_engine().store.get_draft(draft_id)
+    if _own_only(user) and draft["requester_id"] != user.id:
+        raise NotFound(f"草稿 {draft_id} 不存在")
+    return draft
+
+
+def _get_ticket(ticket_id: str, user: Optional[User]) -> Dict[str, Any]:
+    ticket = get_engine().store.get_ticket(ticket_id)
+    if _own_only(user) and ticket["requester_id"] != user.id and not _is_team_ticket(ticket, user):
+        raise NotFound(f"工单 {ticket_id} 不存在")
+    return ticket
+
+
+def _is_team_ticket(ticket: Dict[str, Any], user: User) -> bool:
+    return user.role == "agent" and user.department in ticket["assignee_team"].split(TEAM_SEP)
+
+
 @app.post("/api/tickets/confirm")
-def confirm_by_id(req: ConfirmByIdRequest) -> Dict[str, Any]:
-    return confirm_draft(req.draft_id, req)
+def confirm_by_id(req: ConfirmByIdRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
+    return _confirm(req.draft_id, req, user)
 
 
 @app.post("/api/tickets/drafts/{draft_id}/confirm")
-def confirm_draft(draft_id: str, req: Optional[ConfirmRequest] = None) -> Dict[str, Any]:
-    req = req or ConfirmRequest()
+def confirm_draft(
+    draft_id: str, req: Optional[ConfirmRequest] = None, user: Optional[User] = MEMBER
+) -> Dict[str, Any]:
+    return _confirm(draft_id, req or ConfirmRequest(), user)
+
+
+def _confirm(draft_id: str, req: ConfirmRequest, user: Optional[User]) -> Dict[str, Any]:
     store = get_engine().store
     try:
-        draft = store.get_draft(draft_id)
+        draft = _get_draft(draft_id, user)
         ticket = store.confirm_draft(
             draft_id,
-            req.actor or draft["requester"],
+            user.id if user else req.actor or draft["requester"],
             {"title": req.title, "category": req.category, "priority": req.priority, "description": req.description},
+            actor_name=user.display_name if user else "",
         )
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -352,12 +689,14 @@ def confirm_draft(draft_id: str, req: Optional[ConfirmRequest] = None) -> Dict[s
 
 
 @app.post("/api/tickets/drafts/{draft_id}/cancel")
-def cancel_draft(draft_id: str, req: Optional[CancelRequest] = None) -> Dict[str, Any]:
+def cancel_draft(
+    draft_id: str, req: Optional[CancelRequest] = None, user: Optional[User] = MEMBER
+) -> Dict[str, Any]:
     store = get_engine().store
     try:
-        draft = store.get_draft(draft_id)
-        actor = (req.actor if req and req.actor else None) or draft["requester"]
-        draft = store.cancel_draft(draft_id, actor)
+        draft = _get_draft(draft_id, user)
+        actor = user.id if user else (req.actor if req and req.actor else None) or draft["requester"]
+        draft = store.cancel_draft(draft_id, actor, user.display_name if user else "")
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Conflict as e:
@@ -366,8 +705,8 @@ def cancel_draft(draft_id: str, req: Optional[CancelRequest] = None) -> Dict[str
 
 
 @app.get("/api/tickets/drafts")
-def list_drafts(status: Optional[str] = None) -> Dict[str, Any]:
-    return {"drafts": get_engine().store.list_drafts(status)}
+def list_drafts(status: Optional[str] = None, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    return {"drafts": get_engine().store.list_drafts(status, user.id if _own_only(user) else None)}
 
 
 @app.get("/api/tickets")
@@ -375,6 +714,7 @@ def list_tickets(
     status: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
     priority: Optional[str] = Query(default=None),
+    user: Optional[User] = ANY_ROLE,
 ) -> Dict[str, Any]:
     if status and status not in TICKET_STATUSES:
         raise HTTPException(status_code=422, detail=f"无效的状态：{status}")
@@ -382,22 +722,30 @@ def list_tickets(
         raise HTTPException(status_code=422, detail=f"无效的分类：{category}")
     if priority and priority not in PRIORITIES:
         raise HTTPException(status_code=422, detail=f"无效的优先级：{priority}")
-    tickets = get_engine().store.list_tickets(status, category, priority)
+    tickets = get_engine().store.list_tickets(
+        status, category, priority, requester_id=user.id if _own_only(user) else None,
+        team=user.department if user and user.role == "agent" else None,
+    )
     return {"tickets": tickets, "count": len(tickets)}
 
 
 @app.get("/api/tickets/{ticket_id}")
-def get_ticket(ticket_id: str) -> Dict[str, Any]:
+def get_ticket(ticket_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     try:
-        return get_engine().store.get_ticket(ticket_id)
+        return _get_ticket(ticket_id, user)
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
 @app.patch("/api/tickets/{ticket_id}/status")
-def update_status(ticket_id: str, req: StatusRequest) -> Dict[str, Any]:
+def update_status(ticket_id: str, req: StatusRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
     try:
-        ticket = get_engine().store.update_status(ticket_id, req.status, req.actor or "服务台", req.note or "")
+        ticket = _get_ticket(ticket_id, user)  # 看不到的工单先返回 404，再判断有没有修改权限
+        if _own_only(user) and not _is_team_ticket(ticket, user):
+            raise HTTPException(status_code=403, detail="只有受理团队可以变更这张工单的状态")
+        ticket = get_engine().store.update_status(
+            ticket_id, req.status, user.id if user else req.actor or "服务台", req.note or "", user.display_name if user else ""
+        )
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Conflict as e:
@@ -408,18 +756,24 @@ def update_status(ticket_id: str, req: StatusRequest) -> Dict[str, Any]:
 
 
 @app.get("/api/audit")
-def audit(limit: int = Query(default=100, ge=1, le=1000), action: Optional[str] = None) -> Dict[str, Any]:
+def audit(
+    limit: int = Query(default=100, ge=1, le=1000), action: Optional[str] = None, user: Optional[User] = REVIEWER
+) -> Dict[str, Any]:
     logs = get_engine().store.list_audit(limit=limit, action=action)
     return {"logs": logs, "count": len(logs)}
 
 
 @app.get("/api/audit/verify")
-def verify_audit() -> Dict[str, Any]:
+def verify_audit(user: Optional[User] = REVIEWER) -> Dict[str, Any]:
     return get_engine().store.verify_audit_chain()
 
 
 @app.get("/api/eval-report")
-def eval_report() -> Dict[str, Any]:
+def eval_report(user: Optional[User] = REVIEWER) -> Dict[str, Any]:
+    return _eval_report()
+
+
+def _eval_report() -> Dict[str, Any]:
     if not EVAL_SUMMARY.exists():
         return {"available": False, "message": "尚未运行评测，请执行 python eval/run_eval.py"}
     try:
@@ -431,7 +785,7 @@ def eval_report() -> Dict[str, Any]:
 
 
 @app.post("/api/eval/run")
-def run_eval() -> Dict[str, Any]:
+def run_eval(user: Optional[User] = ADMIN) -> Dict[str, Any]:
     from eval import run_eval as harness
 
     if not _eval_lock.acquire(blocking=False):
@@ -442,4 +796,4 @@ def run_eval() -> Dict[str, Any]:
                     report_path=HOLDOUT_SUMMARY.with_name("holdout_report.md"))
     finally:
         _eval_lock.release()
-    return eval_report()
+    return _eval_report()

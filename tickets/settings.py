@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import os
+import secrets
 import sys
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -136,6 +137,20 @@ class SettingsStore:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                 (key, json.dumps(value, ensure_ascii=False), now_iso()),
             )
+
+    def auth_secret(self) -> str:
+        """登录令牌的签名密钥。首次使用时生成并保存；解不开（数据库换了电脑）时重新生成，已有登录随之失效。"""
+        with self.base._lock, self.base._conn(write=True) as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = 'auth'").fetchone()
+            value = open_secret(json.loads(row["value"])["secret"]) if row else None
+            if not value:
+                value = secrets.token_hex(32)
+                conn.execute(
+                    "INSERT INTO app_settings (key, value, updated_at) VALUES ('auth', ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (json.dumps({"secret": seal_secret(value)}), now_iso()),
+                )
+        return value
 
     # ---------------- 内部使用（含明文，绝不能直接返回给前端） ----------------
     def llm_config(self) -> Optional[LLMConfig]:

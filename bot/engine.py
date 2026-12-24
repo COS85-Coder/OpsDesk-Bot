@@ -18,7 +18,7 @@ from bot.llm import LLMConfig, call_llm, check_llm_answer, validate_llm_answer  
 from bot.netguard import BlockedURL
 from kb.retriever import KnowledgeBase, REFUSAL_THRESHOLD, RetrievalResponse
 from tickets.sessions import SessionStore
-from tickets.store import TEAM_BY_CATEGORY, TicketStore, normalize_question
+from tickets.store import TEAM_BY_CATEGORY, TicketStore, normalize_question, with_name
 
 REFUSAL_TEXT = "知识库中未检索到与此问题相关的正式制度或操作规范，为避免误导，我不进行猜测。"
 DRAFT_REUSE_MINUTES = 10  # 同一人在这段时间内重复提同一个问题，沿用已有的待确认草稿
@@ -178,7 +178,8 @@ def extract_ticket_fields(text: str) -> Dict[str, str]:
 
 # ---------------- 引擎 ----------------
 def _clean_snippet(text: str) -> str:
-    return text.replace("**", "").strip()
+    # 只去掉加粗标记；连续 3 个以上的星号是脱敏号码（138****5678），必须保留
+    return re.sub(r"(?<!\*)\*\*(?!\*)", "", text).strip()
 
 
 class OpsDeskEngine:
@@ -234,18 +235,23 @@ class OpsDeskEngine:
         title = re.sub(r"(^|/\s*)\d+(\.\d+)*[.、\s]\s*", r"\1", citation["section_title"])
         return f"{title}\n{citation['snippet']}"
 
-    def _draft_ticket(self, message: str, requester: str, reason: str, note: str = "") -> Tuple[Dict[str, Any], bool]:
+    def _audit(self, requester: str, requester_id: str, action: str, target: Optional[str], detail: Dict[str, Any]) -> None:
+        """有账号时操作人记用户 ID，显示名另存一份；没有登录时沿用提交人名字。"""
+        self.store.add_audit(requester_id or requester, action, target, with_name(detail, requester if requester_id else ""))
+
+    def _draft_ticket(
+        self, message: str, requester: str, reason: str, note: str = "", requester_id: str = ""
+    ) -> Tuple[Dict[str, Any], bool]:
         """返回 (草稿, 是否沿用)。查重和写入在同一把锁里完成，连点两次也只会有一张。"""
         with self.store._lock:
-            existing = self.store.find_recent_pending(requester, message, DRAFT_REUSE_MINUTES)
+            existing = self.store.find_recent_pending(requester, message, DRAFT_REUSE_MINUTES, requester_id)
             if existing:
-                self.store.add_audit(
-                    requester, "ticket_draft_reused", existing["draft_id"], {"question": message, "title": existing["title"]}
-                )
+                self._audit(requester, requester_id, "ticket_draft_reused", existing["draft_id"],
+                            {"question": message, "title": existing["title"]})
                 return existing, True
-            return self._create_draft(message, requester, reason, note), False
+            return self._create_draft(message, requester, reason, note, requester_id), False
 
-    def _create_draft(self, message: str, requester: str, reason: str, note: str) -> Dict[str, Any]:
+    def _create_draft(self, message: str, requester: str, reason: str, note: str, requester_id: str) -> Dict[str, Any]:
         fields = extract_ticket_fields(message)
         if reason == "refusal_escalation":
             fields["priority"] = "P3" if fields["priority"] != "P1" else "P1"
@@ -263,10 +269,12 @@ class OpsDeskEngine:
             description=desc,
             source_question=message,
             requester=requester,
+            requester_id=requester_id,
             reason=reason,
         )
-        self.store.add_audit(
+        self._audit(
             requester,
+            requester_id,
             "ticket_drafted",
             draft["draft_id"],
             {"reason": reason, "title": draft["title"], "category": draft["category"],
@@ -275,14 +283,16 @@ class OpsDeskEngine:
         return draft
 
     # ---------------- 主流程 ----------------
-    def chat(self, message: str, requester: str = "匿名用户", session_id: Optional[str] = None) -> Dict[str, Any]:
-        for event, data in self.run(message, requester, session_id):
+    def chat(
+        self, message: str, requester: str = "匿名用户", session_id: Optional[str] = None, requester_id: str = ""
+    ) -> Dict[str, Any]:
+        for event, data in self.run(message, requester, session_id, requester_id):
             if event == "final":
                 return data
         raise RuntimeError("引擎没有产出结果")
 
     def run(
-        self, message: str, requester: str = "匿名用户", session_id: Optional[str] = None
+        self, message: str, requester: str = "匿名用户", session_id: Optional[str] = None, requester_id: str = ""
     ) -> Iterator[Tuple[str, Dict[str, Any]]]:
         """依次产出 ("trace", 步骤) …… 最后产出 ("final", 完整结果)。"""
         started = time.perf_counter()
@@ -328,7 +338,7 @@ class OpsDeskEngine:
         if intent == "ticket":
             yield step("retrieval", "知识库检索", "办事类请求，跳过检索", time.perf_counter(), {}, "skipped")
             t0 = time.perf_counter()
-            draft, reused = self._ticket_for(ctx, previous, requester)
+            draft, reused = self._ticket_for(ctx, previous, requester, requester_id)
             lead = "这件事已有一张待确认的工单草稿" if reused else "已为您生成工单草稿"
             answer = (
                 f"{lead}（{draft['category']} / {draft['priority']}，拟派给 {draft['assignee_team']}）。"
@@ -426,7 +436,7 @@ class OpsDeskEngine:
             if pending and pending["status"] == "pending":
                 draft = pending  # 「那怎么办？」没有带来新信息，沿用上一轮的转人工草稿
             elif repeated or needs_human(message):
-                draft, _ = self._draft_ticket(question, requester, "refusal_escalation")
+                draft, _ = self._draft_ticket(question, requester, "refusal_escalation", requester_id=requester_id)
             if draft:
                 offer = f"已为您准备了一张转人工的工单草稿，确认后才会提交给 {draft['assignee_team']}。"
             else:
@@ -452,18 +462,18 @@ class OpsDeskEngine:
             detail["resolved_query"] = ctx.display_query
         if session_id:
             detail["session_id"] = session_id
-        self.store.add_audit(requester, action, target, detail)
+        self._audit(requester, requester_id, action, target, detail)
         yield "final", self._finish(result, started, trace, ctx, session_id)
 
-    def _ticket_for(self, ctx: ContextResult, previous: Optional[Dict[str, Any]], requester: str):
+    def _ticket_for(self, ctx: ContextResult, previous: Optional[Dict[str, Any]], requester: str, requester_id: str):
         """返回 (草稿, 是否沿用)。上一轮已有同一事项的待确认草稿时直接沿用，避免重复建单。"""
         if not ctx.used:
-            return self._draft_ticket(ctx.message, requester, "direct_request")
+            return self._draft_ticket(ctx.message, requester, "direct_request", requester_id=requester_id)
         pending = (previous or {}).get("draft")
         if pending and pending["status"] == "pending":
-            self.store.add_audit(requester, "ticket_draft_reused", pending["draft_id"], {"question": ctx.message})
+            self._audit(requester, requester_id, "ticket_draft_reused", pending["draft_id"], {"question": ctx.message})
             return pending, True
-        return self._draft_ticket(ctx.topic, requester, "direct_request", ctx.message)
+        return self._draft_ticket(ctx.topic, requester, "direct_request", ctx.message, requester_id)
 
     @staticmethod
     def _timing(trace: List[Dict[str, Any]], started: float):

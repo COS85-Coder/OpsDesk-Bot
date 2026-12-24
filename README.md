@@ -1,12 +1,37 @@
-# OpsDesk-Bot · 企业知识库 + 工单流转 Bot（v0.2.1）
+# OpsDesk-Bot · 企业知识库 + 工单流转 Bot（v0.3.0）
 
 员工用自然语言问公司制度，Bot **只依据知识库原文回答，并标明出处**；没有依据就**明确拒答**；要报修或申请时，Bot 先起草工单，**由人点击确认后才写入数据库**。默认完全离线运行，不需要任何付费接口。
 
 ![对话、执行轨迹与原文对照](screenshots_v02/v02_chat_drawer.png)
 
-> 截图拍摄于 v0.2。v0.2.1 的布局不变，新增了转人工按钮、审计链校验状态和密钥保存方式提示。
+> 上图拍摄于 v0.2，单机模式的布局至今不变。
 
 > 知识库内置的 5 份制度文档是演示用的虚构内容，联系方式均为示例。
+
+## v0.3.0 新增：多人登录与权限
+
+默认仍是**单机模式**，不需要登录，用法和 v0.2.1 一样。设置 `OPSDESK_AUTH_PROVIDER=local`（Windows 上删掉 `一键启动.bat` 里对应行开头的 `rem`）后启用多人模式：
+
+| 登录页 | 用户管理 | 员工视角 |
+| --- | --- | --- |
+| ![登录页](screenshots_v03/v03_login.png) | ![用户管理](screenshots_v03/v03_admin_users.png) | ![员工视角](screenshots_v03/v03_employee_view.png) |
+
+| 角色 | 能做什么 |
+| --- | --- |
+| 员工 employee | 提问、提交工单，只能看到自己的会话、草稿和工单 |
+| 处理人 agent | 另外能看到并处理本团队受理的工单。「人力资源部 / 行政部」这类共同受理的工单，两个部门都能处理 |
+| 审计员 auditor | 只读查看全部工单、评测和审计日志，任何写操作都返回 403 |
+| 管理员 admin | 全部功能，包括用户管理、知识库和系统配置 |
+
+- **首次启动**会创建管理员 `admin`，随机初始密码只在启动窗口显示一次，登录后必须修改。忘记密码时在本机运行 `python -m tickets.auth reset-password admin`。
+- **归属按用户 ID 判断，不看显示名。** 重名或改名都不会看到别人的数据；访问别人的会话、草稿或工单一律返回 404，和不存在时完全一样。
+- **请求里自带的提交人不采用。** 与登录账号不符时会记一条「冒用身份」审计。
+- **密码**用标准库 `hashlib.scrypt` 加盐保存，不增加依赖。同一账号连续输错 5 次、同一 IP 连续输错 20 次，锁定 15 分钟。
+- **登录状态**放在签名的 HttpOnly Cookie 中，默认 8 小时。改密码、改角色或停用账号后，旧登录立即失效。所有写接口校验同源或 CSRF Token。
+- **敏感操作**（删文档、删会话、停用用户、改角色、改配置）需要 `confirm=true`，审计日志记录改动前后的值，密钥打码。
+- **从 v0.2.1 升级**：复制旧的 `data/` 文件夹即可，数据库自动升级，已有审计记录不改动，哈希链继续有效。旧工单和旧会话没有账号归属，管理员可见，旧工单也能由受理团队处理。
+
+要让局域网内的同事访问，请把 `一键启动.bat` 中的 `OPSDESK_HOST` 改为 `0.0.0.0`（未启用登录时会拒绝启动）。HTTP 会明文传输密码，正式使用应放在 HTTPS 反向代理后面，并设置 `OPSDESK_COOKIE_SECURE=1`。
 
 ## v0.2.1 修复
 
@@ -88,6 +113,7 @@ flowchart LR
 - **保留测试更接近真实表现。** 题目固定在 `eval/holdout_cases.json`，没有根据结果调整过规则或题目。
 - v0.1 的说明里写过「41 题盲测全部通过」，但那批题目没有保存，无法复现，因此作废。现在这 41 题是在修改 v0.2 代码之前重新编写的，v0.1 在同一批题上也是 36 / 41。
 - **v0.2.1 改了拒答题的一条判定标准。** 旧标准要求每次拒答都自动生成草稿，这正是草稿池堆满闲聊的原因；新标准是提供草稿或转人工入口，二者有其一即可。其余标准和全部题目不变。
+- **v0.3.0 修正了评测脚本的一处核对方式。** 旧版本会把脱敏号码 `138****5678` 的星号当成加粗标记删掉，评测脚本核对原文时也做了同样的删除。现在两边都只去掉加粗标记，保留脱敏星号；题目不变，成绩仍是 36 / 41。
 - 未通过的 5 题：4 题是换了说法（如「溅到眼睛里」对原文「溅入眼睛」）被误拒，1 题是「产假可以休多久」被误答。完整结果见 `eval/holdout_report.md`。
 
 ## 设计要点
@@ -104,6 +130,10 @@ flowchart LR
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET | /api/auth/me | 当前登录状态 |
+| POST | /api/auth/login、/logout、/change-password | 登录 / 退出 / 改密（仅多人模式） |
+| GET / POST | /api/users | 用户列表 / 新建（仅管理员） |
+| PATCH | /api/users/{user_id} | 改显示名、部门、角色、启停、重置密码（仅管理员） |
 | POST | /api/chat | 一次性返回；可选 `session_id` |
 | POST | /api/chat/stream | SSE 流式返回 |
 | GET / POST | /api/sessions | 会话列表 / 新建 |
@@ -124,6 +154,11 @@ flowchart LR
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| OPSDESK_AUTH_PROVIDER | none | `local` 启用多人登录；填其他值会拒绝启动 |
+| OPSDESK_AUTH_SECRET | 自动生成并保存 | 登录签名密钥，至少 16 个字符 |
+| OPSDESK_SESSION_HOURS | 8 | 登录有效小时数 |
+| OPSDESK_COOKIE_SECURE | 不启用 | 使用 HTTPS 时设为 1 |
+| OPSDESK_ADMIN_INIT_PASSWORD | 随机生成 | 首次创建管理员时使用的初始密码 |
 | OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL | 无 | 界面未填 Key 时使用；也兼容 v0.1 的 LLM_* |
 | OPSDESK_ALLOW_PRIVATE_LLM | 不允许 | 设为 1 才能连接本机或内网大模型，例如 Ollama |
 | OPSDESK_ALLOW_PRIVATE_WEBHOOK | 不允许 | 设为 1 才能发往本机或内网 Webhook |
@@ -141,10 +176,10 @@ flowchart LR
 app/        FastAPI 接口与前端（static/index.html、app.css、app.js）
 bot/        engine.py 主流程 · context.py 多轮消解 · llm.py 可选大模型与数字核对 · netguard.py 出站地址限制
 kb/         retriever.py 检索与置信度 · ingest.py 文件解析与上传校验
-tickets/    store.py 工单与审计 · sessions.py 会话 · settings.py 配置 · dpapi.py Windows 加密
+tickets/    store.py 工单与审计 · sessions.py 会话 · settings.py 配置 · auth.py 账号与登录 · dpapi.py Windows 加密
 notify/     webhook.py 飞书 / 企微 / 通用格式与发送
 eval/       评测题、脚本与报告
-tests/      test_opsdesk.py（v0.1）· test_v02.py（v0.2）· test_v021.py（v0.2.1）
+tests/      test_opsdesk.py（v0.1）· test_v02.py（v0.2）· test_v021.py（v0.2.1）· test_r1_auth.py（v0.3 登录与权限）
 docs/       5 份内置制度文档
 ```
 
@@ -152,8 +187,10 @@ docs/       5 份内置制度文档
 
 - **离线检索匹配的是字词，不是语义。** 换了说法可能被误拒，库中有相近字词时也可能误答。下一步适合加入本地向量模型，例如 bge-small-zh。
 - **上传文档会影响检索得分。** 评测成绩只针对内置文档。
-- **没有登录和权限。** 提交人名字是自己填的，两个人用同一个名字在 10 分钟内提同一件事，会合并成一张草稿。请只在本机或可信内网使用，不要直接暴露到公网。
+- **单机模式没有登录。** 提交人名字是自己填的，重名的人在 10 分钟内提同一件事会合并成一张草稿。多人使用请启用登录。
+- **多人模式面向小团队内网。** 只有本地账号，没有对接 LDAP 或单点登录；锁定计数保存在内存中，重启后清零，也不在多个进程之间共享。
+- **退出登录只清除当前浏览器的 Cookie。** 如果 Cookie 之前已经泄露，需要改密码或由管理员停用账号才能让它立即失效。
 - **飞书和企业微信尚未用真实地址验证。** 目前只用模拟服务测试过格式与失败处理。飞书机器人如启用了「签名校验」则暂不支持，可改用关键词 `OpsDesk`。
-- **Windows 相关改动在 Linux 上开发。** DPAPI 加密和启动脚本尚未在真实 Windows 上运行过；测试里有一条 Windows 专用用例，在 Windows 上执行 `pytest` 会自动运行。
+- **Windows 相关改动在 Linux 上开发。** DPAPI 加密和v0.3 的启动脚本尚未在真实 Windows 上运行过；测试里有一条 Windows 专用用例，在 Windows 上执行 `pytest` 会自动运行。
 - **大模型尚未用真实 Key 验证**，只用本机模拟服务测试过请求、引用与数字校验。
 - **扫描版 PDF 不支持**，需要先做 OCR。

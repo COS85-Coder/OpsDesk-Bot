@@ -6,9 +6,9 @@
 <meta name="color-scheme" content="dark" />
 <title>OpsDesk-Bot · 企业知识库与工单流转</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%2311141B'/%3E%3Cpath d='M7 5h12v9l-5 5H5V7z' fill='none' stroke='%2322D3EE' stroke-width='2'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/static/app.css?v=0.2.1" />
+<link rel="stylesheet" href="/static/app.css?v=0.3.0" />
 </head>
-<body>
+<body class="boot">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-chat" viewBox="0 0 20 20"><path d="M3.5 4h13v9.5h-7L6 16.5v-3H3.5z"/></symbol>
@@ -23,6 +23,7 @@
     <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 13V3.5M6 7.5l4-4 4 4M3.5 12.5v4h13v-4"/></symbol>
     <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.5 16 5v5c0 3.5-2.5 6-6 7.5C6.500 16 4 13.500 4 10V5zM7.500 10l2 2 3.500-4"/></symbol>
     <symbol id="i-trash" viewBox="0 0 20 20"><path d="M4 5.500h12M8 5.500v-2h4v2M5.500 5.500l.7 11h7.600l.7-11"/></symbol>
+    <symbol id="i-users" viewBox="0 0 20 20"><circle cx="8" cy="7" r="3"/><path d="M2.5 16.500c.3-3 2.500-4.500 5.500-4.500s5.200 1.500 5.500 4.500M13 4.300a3 3 0 0 1 0 5.400M15 12.500c1.500.7 2.300 2 2.500 4"/></symbol>
     <symbol id="i-run" viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-1.800-4.300M16 3v3.500h-3.500"/></symbol>
   </defs>
 </svg>
@@ -31,7 +32,7 @@
   <aside class="rail">
     <div class="brand">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
-      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.2.1</small></div>
+      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.0</small></div>
     </div>
     <div class="engine" id="engine"><i></i><span>正在连接</span></div>
     <nav aria-label="主导航">
@@ -39,9 +40,14 @@
       <button data-tab="tickets"><svg><use href="#i-ticket"/></svg>工单中心<em class="mono" id="n-tickets"></em></button>
       <button data-tab="kb"><svg><use href="#i-kb"/></svg>知识库管理<em class="mono" id="n-docs"></em></button>
       <button data-tab="eval"><svg><use href="#i-eval"/></svg>评测与审计</button>
+      <button data-tab="users" id="nav-users" hidden><svg><use href="#i-users"/></svg>用户管理</button>
     </nav>
     <div class="sess-head"><span>会话列表</span><button id="new-session"><svg><use href="#i-plus"/></svg>新建会话</button></div>
     <div class="sessions" id="sessions"></div>
+    <div class="me" id="me" hidden>
+      <div class="me-n"><b id="me-name"></b><span class="role" id="me-role"></span></div>
+      <div class="me-a"><button type="button" id="me-pw">改密</button><button type="button" id="me-out">退出</button></div>
+    </div>
     <button class="settings-btn" id="open-settings"><svg><use href="#i-gear"/></svg>系统配置<small>LLM / Webhook</small></button>
   </aside>
 
@@ -54,7 +60,7 @@
           <textarea id="input" rows="1" maxlength="2000" placeholder="询问制度，或描述要办的事" aria-label="输入问题"></textarea>
           <button type="submit" id="send" aria-label="发送"><svg><use href="#i-send"/></svg></button>
         </div>
-        <div class="hint"><label>提交人 <input id="requester" maxlength="20" value="员工" /></label><span>Enter 发送，Shift + Enter 换行</span></div>
+        <div class="hint"><label id="requester-edit">提交人 <input id="requester" maxlength="20" value="员工" /></label><span class="as" id="requester-fixed" hidden></span><span>Enter 发送，Shift + Enter 换行</span></div>
       </form>
     </section>
 
@@ -83,6 +89,12 @@
       <div class="page"><div id="eval-body"></div>
         <div class="sub"><h2>审计日志</h2><span class="dim" id="audit-meta"></span><span id="audit-chain" role="status"></span><div class="right"><select id="f-audit" aria-label="操作类型"></select></div></div>
         <div class="panel" id="audit-table"></div></div>
+    </section>
+
+    <section class="tab" id="tab-users">
+      <div class="bar"><h1>用户管理</h1><span class="mono dim" id="users-meta"></span>
+        <div class="right"><button class="btn pri" id="new-user"><svg><use href="#i-plus"/></svg>新建用户</button></div></div>
+      <div class="page"><div class="stats" id="user-stats"></div><div class="panel" id="user-table"></div></div>
     </section>
   </main>
 
@@ -117,6 +129,60 @@
     <div class="set-f"><span id="s-msg" role="status"></span><button type="button" class="btn pri" id="s-save">保存</button></div>
   </form>
 </dialog>
+<dialog id="user-dlg">
+  <form id="user-form" autocomplete="off">
+    <div class="bar"><h1 id="u-title">新建用户</h1><button type="button" class="icon" data-close aria-label="关闭"><svg><use href="#i-x"/></svg></button></div>
+    <div class="set">
+      <div class="two"><label>用户名<input id="u-username" class="mono" maxlength="32" spellcheck="false" required /></label>
+      <label>显示名<input id="u-name" maxlength="32" required /></label></div>
+      <div class="two"><label>角色<select id="u-role"></select></label>
+      <label>部门<input id="u-dept" maxlength="64" /><select id="u-team" hidden></select></label></div>
+      <p class="role-note" id="u-note"></p>
+      <label id="u-pw-box">初始密码<input id="u-pw" class="mono" maxlength="128" autocomplete="new-password" placeholder="留空则自动生成" /></label>
+    </div>
+    <div class="set-f"><span class="c-rose" id="u-msg" role="alert"></span><button type="submit" class="btn pri" id="u-save">创建</button></div>
+  </form>
+</dialog>
+
+<dialog id="pw-dlg">
+  <form id="pw-form">
+    <div class="bar"><h1 id="pw-title">修改密码</h1><button type="button" class="icon" data-close aria-label="关闭"><svg><use href="#i-x"/></svg></button></div>
+    <div class="set">
+      <p class="role-note" id="pw-note"></p>
+      <input type="text" id="pw-user" autocomplete="username" hidden />
+      <label>当前密码<input id="pw-old" type="password" maxlength="128" autocomplete="current-password" required /></label>
+      <label>新密码<input id="pw-new" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位" required /></label>
+      <label>再输一次新密码<input id="pw-again" type="password" maxlength="128" autocomplete="new-password" required /></label>
+    </div>
+    <div class="set-f"><span class="c-rose" id="pw-msg" role="alert"></span><button type="button" class="link" id="pw-out" hidden>退出登录</button><button type="submit" class="btn pri">保存新密码</button></div>
+  </form>
+</dialog>
+
+<dialog id="secret-dlg">
+  <form method="dialog">
+    <div class="bar"><h1 id="sec-title"></h1></div>
+    <div class="set"><p class="role-note">密码只显示这一次，请现在交给本人。首次登录后需要修改。</p>
+      <div class="secret"><span>用户名</span><b class="mono" id="sec-user"></b><span>密码</span><b class="mono" id="sec-pw"></b></div></div>
+    <div class="set-f"><span></span><button class="btn pri">我已保存</button></div>
+  </form>
+</dialog>
+
+<div id="login" hidden>
+  <div class="lg-art" aria-hidden="true">
+    <svg class="lg-mark" viewBox="0 0 24 24"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
+  </div>
+  <form id="login-form">
+    <div class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
+      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.0</small></div></div>
+    <h1>登录</h1>
+    <p>企业知识库与工单流转</p>
+    <label>用户名<input id="lg-user" maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+    <label>密码<input id="lg-pw" type="password" maxlength="128" autocomplete="current-password" required /></label>
+    <span class="c-rose" id="lg-msg" role="alert"></span>
+    <button type="submit" class="btn pri" id="lg-go">登录</button>
+    <small>首次使用时，管理员 admin 的初始密码显示在启动窗口中。</small>
+  </form>
+</div>
 <div id="toast" role="status"></div>
 
 <template id="tpl-ticket">
@@ -132,6 +198,6 @@
     <div class="tk-f"><span>受理团队 <b data-team></b></span><button type="button" class="btn" data-cancel>取消</button><button type="button" class="btn pri" data-ok>确认提交工单</button></div>
   </div>
 </template>
-<script src="/static/app.js?v=0.2.1"></script>
+<script src="/static/app.js?v=0.3.0"></script>
 </body>
 </html>

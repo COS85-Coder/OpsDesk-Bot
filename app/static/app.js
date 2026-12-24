@@ -12,8 +12,22 @@ const HOOK = { sent: ["通知已发送", "green"], failed: ["通知发送失败"
 const ACTIONS = {
   kb_query: "知识问答", kb_refusal: "拒答", ticket_drafted: "生成草稿", ticket_draft_reused: "沿用草稿", ticket_confirmed: "确认工单",
   ticket_cancelled: "取消草稿", ticket_status_updated: "变更状态", webhook_delivery: "工单通知", webhook_test: "测试通知",
-  kb_doc_uploaded: "上传文档", kb_doc_deleted: "删除文档", settings_updated: "修改配置",
+  kb_doc_uploaded: "上传文档", kb_doc_deleted: "删除文档", settings_updated: "修改配置", session_deleted: "删除会话",
+  login_success: "登录成功", login_failed: "登录失败", logout: "退出登录", password_changed: "修改密码",
+  user_created: "新建用户", user_updated: "修改用户", user_disabled: "停用用户", role_changed: "变更角色", identity_override_attempt: "冒用身份",
 };
+const ROLES = {
+  employee: ["员工", "dim", "提问、提交工单，只能看到自己的会话和工单。"],
+  agent: ["处理人", "cyan", "另外能看到并处理本团队受理的工单。部门必须选择受理团队。"],
+  auditor: ["审计员", "amber", "只读查看全部工单、评测和审计日志。"],
+  admin: ["管理员", "green", "可以使用全部功能，包括用户管理和系统配置。"],
+};
+const TABS = { employee: ["chat", "tickets"], agent: ["chat", "tickets"], auditor: ["tickets", "eval"], admin: ["chat", "tickets", "kb", "eval", "users"] };
+const LOGIN_FAIL = { bad_password: "密码错误", unknown_user: "用户不存在", user_disabled: "账号已停用", locked: "锁定期间尝试" };
+let ME = null; // 当前账号；单机模式下始终为 null
+const can = (...roles) => !ME || roles.includes(ME.role);
+const csrf = () => document.cookie.match(/(?:^|; )opsdesk_csrf=([^;]*)/)?.[1] || "";
+const roleBadge = (r) => `<span class="role r-${r}">${ROLES[r][0]}</span>`;
 const STARTERS = [
   ["查制度", "请事假要找谁审批？"], ["查标准", "一线城市普通员工出差住宿标准是多少？"],
   ["报修", "我的笔记本电脑坏了，需要报修"], ["申请权限", "申请开通 VPN 权限"],
@@ -23,20 +37,27 @@ const time = (iso) => (iso || "").slice(5, 16).replace("T", " ");
 const size = (n) => (n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB");
 
 async function api(path, opt = {}) {
-  const o = { ...opt };
-  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers = { "Content-Type": "application/json" }; o.method ||= "POST"; }
+  const o = { ...opt, headers: { ...opt.headers } };
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers["Content-Type"] = "application/json"; o.method ||= "POST"; }
+  if (o.method && o.method !== "GET") o.headers["X-CSRF-Token"] = csrf();
   let r;
   try { r = await fetch(path, o); } catch { throw new Error("连接不上服务，请确认程序还在运行"); }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "填写的内容不符合要求，请检查后重试");
+  if (!r.ok) {
+    if (r.status === 401 && path !== "/api/auth/login") expired();
+    if (r.status === 403 && d.code === "password_change_required") askPassword(true);
+    throw new Error(typeof d.detail === "string" ? d.detail : "填写的内容不符合要求，请检查后重试");
+  }
   return d;
 }
 let toastTimer;
-function toast(t) { const e = $("#toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), 3200); }
+function toast(t) { if (!$("#login").hidden) return; const e = $("#toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), 3200); }
 
 /* ---------- Markdown（先转义，再加标签） ---------- */
 function inline(s) {
-  return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  // 连续 3 个以上的星号是脱敏号码（138****5678），先换成占位符，避免被当成加粗标记
+  return esc(s).replace(/\*{3,}/g, (m) => "\u0001".repeat(m.length)).replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\u0001/g, "*");
 }
 function md(text, line = inline) {
   const L = text.split("\n"); let out = "", i = 0;
@@ -174,7 +195,7 @@ const settle = (id, st, tid, hook) => $$(".tk").filter((e) => e.dataset.draft ==
 
 /* ---------- 对话 ---------- */
 const S = { id: null, busy: false, token: 0 };
-const who = () => $("#requester").value.trim() || "员工";
+const who = () => (ME ? undefined : $("#requester").value.trim() || "员工"); // 登录后由服务端决定提交人
 const stream = $("#stream"), scroller = $("#scroll");
 const near = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
 const bottom = () => (scroller.scrollTop = scroller.scrollHeight);
@@ -191,8 +212,9 @@ async function send(q) {
   const live = () => token === S.token;
   try {
     if (!S.id) { S.id = (await api("/api/sessions", { json: {} })).id; $("#chat-title").textContent = q.slice(0, 30); }
-    const res = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: q, requester: who(), session_id: S.id }) });
-    if (!res.ok) throw new Error(res.status === 404 ? "这个会话已被删除，请新建会话" : "请求没有成功，请重试");
+    const res = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() }, body: JSON.stringify({ message: q, requester: who(), session_id: S.id }) });
+    if (res.status === 401) expired();
+    if (!res.ok) throw new Error(res.status === 401 ? "登录已失效，请重新登录" : res.status === 404 ? "这个会话已被删除，请新建会话" : "请求没有成功，请重试");
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "", finished = false;
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
@@ -212,6 +234,7 @@ async function send(q) {
   S.busy = false; $("#send").disabled = false; loadSessions();
 }
 async function loadSessions() {
+  if (!can("employee", "agent", "admin")) return;
   const { sessions } = await api("/api/sessions").catch(() => ({ sessions: [] }));
   $("#sessions").innerHTML = sessions.map((s) => `<div class="sess ${s.id === S.id ? "on" : ""}"><button type="button" data-open="${s.id}" title="${esc(s.title)}">${esc(s.title)}</button><button type="button" class="del" data-del="${s.id}" aria-label="删除会话">${icon("trash")}</button></div>`).join("") || '<div class="empty-s">还没有会话</div>';
   const cur = sessions.find((s) => s.id === S.id);
@@ -255,7 +278,7 @@ async function loadTickets() {
     const rows = all.filter((t) => (!s || t.status === s) && (!c || t.category === c) && (!p || t.priority === p));
     $("#tickets-meta").textContent = `${rows.length} / ${all.length}`; $("#n-tickets").textContent = all.length || "";
     $("#ticket-stats").innerHTML = Object.entries(TSTATUS).map(([k, v]) => `<div><b>${all.filter((t) => t.status === k).length}</b><span>${v[0]}</span></div>`).join("");
-    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
+    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length && (can("admin") || (ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department))) ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
   } catch (e) { toast(e.message); }
 }
 
@@ -272,11 +295,12 @@ function upload(file, overwrite = false) {
   const [, label, bar] = row.children, fail = (t) => { row.classList.add("bad"); label.textContent = t; };
   const max = +$("#max-mb").textContent; if (file.size > max * 1048576) return fail(`超过 ${max} MB 上限`);
   const fd = new FormData(); fd.append("file", file); fd.append("overwrite", overwrite);
-  const x = new XMLHttpRequest(); x.open("POST", "/api/kb/upload");
+  const x = new XMLHttpRequest(); x.open("POST", "/api/kb/upload"); x.setRequestHeader("X-CSRF-Token", csrf());
   x.upload.onprogress = (e) => { const p = Math.round((e.loaded / e.total) * 90); bar.style.width = p + "%"; label.textContent = p >= 90 ? "正在建立索引" : p + "%"; };
   x.onerror = () => fail("上传中断，请重试");
   x.onload = () => {
     let d = {}; try { d = JSON.parse(x.responseText); } catch {}
+    if (x.status === 401) expired();
     if (x.status === 201) { bar.style.width = "100%"; row.classList.add("ok"); label.textContent = `已入库，${d.doc.section_count} 个章节`; loadKb(); health(); setTimeout(() => row.remove(), 6000); }
     else if (x.status === 409 && /已存在/.test(d.detail) && !overwrite && confirm(`${file.name} 已存在，要用新文件覆盖吗？`)) { row.remove(); upload(file, true); }
     else if (/扫描件/.test(d.detail)) {
@@ -315,6 +339,12 @@ function auditSummary(l) {
   if (l.action === "kb_query" || l.action === "kb_refusal") return esc(d.resolved_query || d.question) + ` <span class="mono dim">${(d.confidence ?? 0).toFixed(3)}</span>`;
   if (l.action === "webhook_delivery" || l.action === "webhook_test") return esc((l.target_id || "测试") + (d.reason ? "，" + d.reason : ""));
   if (l.action === "ticket_status_updated") return `${esc(l.target_id)} ${TSTATUS[d.from]?.[0]} → ${TSTATUS[d.to]?.[0]}`;
+  if (l.action === "login_success" || l.action === "logout") return `<span class="mono">${esc(d.username)}</span>` + (d.client_ip ? ` <span class="dim">来自 ${esc(d.client_ip)}</span>` : "");
+  if (l.action === "login_failed") return `<span class="mono">${esc(d.username)}</span> ${LOGIN_FAIL[d.reason] || esc(d.reason)} <span class="dim">来自 ${esc(d.client_ip)}</span>`;
+  if (l.action === "identity_override_attempt") return `试图以「${esc(d.attempted)}」的身份操作，已忽略`;
+  if (l.action === "role_changed") return `<span class="mono">${esc(d.username)}</span> ${ROLES[d.before.role][0]} → ${ROLES[d.after.role][0]}`;
+  if (/^user_|^password_/.test(l.action)) return `<span class="mono">${esc(d.username || l.actor)}</span>` + (d.method === "admin_reset" ? " 由管理员重置" : "");
+  if (l.action === "session_deleted") return esc(d.before?.title || l.target_id);
   if (l.action === "settings_updated") return `大模型${d.llm_active ? "启用" : "未启用"}，通知${d.webhook_enabled ? "启用" : "未启用"}`;
   return esc(d.title || d.question || l.target_id || "");
 }
@@ -331,7 +361,7 @@ async function loadAudit() {
   try {
     const a = $("#f-audit").value, { logs } = await api("/api/audit?limit=200" + (a ? "&action=" + a : ""));
     $("#audit-meta").textContent = logs.length >= 200 ? "最近 200 条" : `${logs.length} 条`;
-    $("#audit-table").innerHTML = logs.length ? `<table class="t"><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>内容</th><th>轨迹</th><th>通知</th></tr></thead><tbody>${logs.map((l) => `<tr><td class="mono nw dim">${time(l.timestamp)}</td><td class="nw">${esc(l.actor)}</td><td class="nw">${esc(ACTIONS[l.action] || l.action)}</td><td class="main">${auditSummary(l)}</td><td>${l.detail.trace ? `<details><summary>${l.detail.trace.length} 步</summary><pre>${esc(l.detail.trace.map((t) => t.title + "  " + t.summary + "  " + t.ms + " ms").join("\n"))}</pre></details>` : '<span class="dim">无</span>'}</td><td class="nw">${l.detail.webhook_status ? tag(HOOK[l.detail.webhook_status]) : '<span class="dim">无</span>'}</td></tr>`).join("")}</tbody></table>` : '<div class="nil">没有记录</div>';
+    $("#audit-table").innerHTML = logs.length ? `<table class="t"><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>内容</th><th>轨迹</th><th>通知</th></tr></thead><tbody>${logs.map((l) => `<tr><td class="mono nw dim">${time(l.timestamp)}</td><td class="nw">${esc(l.detail.display_name || l.actor)}${l.detail.display_name ? `<small class="mono uid">${esc(l.actor)}</small>` : ""}</td><td class="nw">${esc(ACTIONS[l.action] || l.action)}</td><td class="main">${auditSummary(l)}</td><td>${l.detail.trace ? `<details><summary>${l.detail.trace.length} 步</summary><pre>${esc(l.detail.trace.map((t) => t.title + "  " + t.summary + "  " + t.ms + " ms").join("\n"))}</pre></details>` : '<span class="dim">无</span>'}</td><td class="nw">${l.detail.webhook_status ? tag(HOOK[l.detail.webhook_status]) : '<span class="dim">无</span>'}</td></tr>`).join("")}</tbody></table>` : '<div class="nil">没有记录</div>';
   } catch (e) { toast(e.message); }
 }
 
@@ -346,7 +376,8 @@ function fillSettings(d) {
   $("#s-clear").hidden = !d.llm.api_key_set; $("#s-hook-on").checked = d.webhook.enabled; $("#s-url").value = ""; $("#s-url").placeholder = d.webhook.url_masked || "https://"; hookType = d.webhook.type; clearKey = false; paintType();
 }
 async function saveSettings() {
-  const d = await api("/api/settings", { json: {
+  if (ME && !confirm("保存后对所有用户生效，并写入审计日志。确定保存吗？")) return null;
+  const d = await api("/api/settings", { json: { confirm: true,
     llm: { enabled: $("#s-llm-on").checked, base_url: $("#s-base").value, model: $("#s-model").value, api_key: $("#s-key").value || (clearKey ? "" : null) },
     webhook: { enabled: $("#s-hook-on").checked, type: hookType, url: $("#s-url").value || null } } });
   fillSettings(d); health(); return d;
@@ -355,15 +386,102 @@ $("#open-settings").onclick = async () => { try { fillSettings(await api("/api/s
 $("#s-close").onclick = () => dlg.close(); $("#settings-form").onsubmit = (e) => e.preventDefault();
 $$("#s-type button").forEach((b) => (b.onclick = () => { hookType = b.dataset.v; paintType(); }));
 $("#s-clear").onclick = () => { clearKey = true; $("#s-key").value = ""; $("#s-key").placeholder = "保存后清除"; };
-$("#s-save").onclick = async () => { try { await saveSettings(); say("已保存", "c-green"); } catch (e) { say(e.message, "c-rose"); } };
+$("#s-save").onclick = async () => { try { if (await saveSettings()) say("已保存", "c-green"); } catch (e) { say(e.message, "c-rose"); } };
 $("#s-test").onclick = async (e) => {
   const b = e.currentTarget; b.disabled = true; say("正在保存并发送测试消息");
-  try { await saveSettings(); const r = await api("/api/settings/test-webhook", { method: "POST" }); say(HOOK[r.webhook_status][0] + (r.reason ? "：" + r.reason : ""), "c-" + HOOK[r.webhook_status][1]); } catch (x) { say(x.message, "c-rose"); }
+  try { if (await saveSettings()) { const r = await api("/api/settings/test-webhook", { method: "POST" }); say(HOOK[r.webhook_status][0] + (r.reason ? "：" + r.reason : ""), "c-" + HOOK[r.webhook_status][1]); } else say(""); } catch (x) { say(x.message, "c-rose"); }
   b.disabled = false;
 };
 
+/* ---------- 登录与账号 ---------- */
+let leaving = false;
+function showLogin(msg = "") {
+  $$("dialog[open]").forEach((d) => d.close()); $("#app").inert = true; $("#login").hidden = false; $("#lg-msg").textContent = msg; $("#lg-user").focus();
+}
+function expired() { if (!leaving && $("#login").hidden) showLogin(ME ? "登录已失效，请重新登录" : ""); }
+$("#login-form").onsubmit = async (e) => {
+  e.preventDefault(); const b = $("#lg-go"); b.disabled = true; $("#lg-msg").textContent = "";
+  // 登录后整页重新加载，不会留下上一个账号的内容
+  try { await api("/api/auth/login", { json: { username: $("#lg-user").value, password: $("#lg-pw").value } }); leaving = true; location.reload(); }
+  catch (x) { $("#lg-msg").textContent = x.message; $("#lg-pw").select(); b.disabled = false; }
+};
+async function logout() {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch (x) { if ($("#login").hidden) toast(x.message); return; }
+  leaving = true; location.reload();
+}
+let forced = false;
+function askPassword(must) {
+  forced = must; const d = $("#pw-dlg"); if (d.open) return; $("#pw-form").reset(); $("#pw-user").value = ME?.username || ""; $("#pw-msg").textContent = "";
+  $("#pw-title").textContent = must ? "请先设置新密码" : "修改密码"; $("#pw-note").textContent = must ? "您正在使用初始密码，修改后才能继续使用。" : "修改后，其他设备上的登录会立即失效。";
+  $("[data-close]", d).hidden = must; $("#pw-out").hidden = !must; d.showModal(); $("#pw-old").focus();
+}
+$("#pw-dlg").addEventListener("cancel", (e) => { if (forced) e.preventDefault(); });
+$("#pw-dlg").addEventListener("close", () => { if (forced && !leaving && $("#login").hidden) askPassword(true); }); // 连按 Esc 时浏览器会强制关闭
+$("#pw-form").onsubmit = async (e) => {
+  e.preventDefault(); if ($("#pw-new").value !== $("#pw-again").value) { $("#pw-msg").textContent = "两次输入的新密码不一致"; return; }
+  try {
+    await api("/api/auth/change-password", { json: { old_password: $("#pw-old").value, new_password: $("#pw-new").value } });
+    if (forced) { leaving = true; location.reload(); } else { $("#pw-dlg").close(); toast("密码已修改"); }
+  } catch (x) { $("#pw-msg").textContent = x.message; }
+};
+$$("dialog [data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
+$("#me-pw").onclick = () => askPassword(false); $("#me-out").onclick = $("#pw-out").onclick = logout;
+
+/* ---------- 用户管理 ---------- */
+let USERS = [], editing = null;
+$("#u-role").innerHTML = Object.entries(ROLES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("");
+$("#u-team").innerHTML = [...new Set(Object.values(TEAMS).flatMap((t) => t.split(" / ")))].map((t) => `<option>${t}</option>`).join("");
+async function loadUsers() {
+  try {
+    USERS = (await api("/api/users")).users; $("#users-meta").textContent = `${USERS.length} 个账号`;
+    $("#user-stats").innerHTML = Object.entries(ROLES).map(([k, v]) => `<div><b>${USERS.filter((u) => u.role === k && u.is_active).length}</b><span>${v[0]}</span></div>`).join("");
+    $("#user-table").innerHTML = `<table class="t"><thead><tr><th>显示名</th><th>用户名</th><th>角色</th><th>部门</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${USERS.map((u) => `<tr class="${u.is_active ? "" : "off"}"><td class="main">${esc(u.display_name)}${u.id === ME.id ? ' <span class="dim">（我）</span>' : ""}</td><td class="mono nw">${esc(u.username)}</td><td>${roleBadge(u.role)}</td><td>${esc(u.department) || '<span class="dim">未填写</span>'}</td><td>${tag(!u.is_active ? ["已停用", "rose"] : u.must_change_password ? ["待改初始密码", "amber"] : ["正常", "green"])}</td><td class="mono nw dim">${time(u.created_at)}</td><td class="act"><button type="button" data-u="edit" data-id="${esc(u.id)}">编辑</button>${u.id === ME.id ? "" : `<button type="button" data-u="reset" data-id="${esc(u.id)}">重置密码</button><button type="button" class="${u.is_active ? "rm" : ""}" data-u="toggle" data-id="${esc(u.id)}">${u.is_active ? "停用" : "启用"}</button>`}</td></tr>`).join("")}</tbody></table>`;
+  } catch (e) { toast(e.message); }
+}
+function paintRole() { const r = $("#u-role").value; $("#u-dept").hidden = r === "agent"; $("#u-team").hidden = r !== "agent"; $("#u-note").textContent = ROLES[r][2]; }
+$("#u-role").onchange = paintRole;
+function editUser(u) {
+  editing = u; $("#user-form").reset(); $("#u-msg").textContent = ""; $("#u-title").textContent = u ? "编辑用户" : "新建用户"; $("#u-save").textContent = u ? "保存" : "创建";
+  $("#u-username").disabled = !!u; $("#u-pw-box").hidden = !!u;
+  if (u) { $("#u-username").value = u.username; $("#u-name").value = u.display_name; $("#u-role").value = u.role; $("#u-dept").value = u.department; if (u.role === "agent") $("#u-team").value = u.department; }
+  paintRole(); $("#user-dlg").showModal(); $(u ? "#u-name" : "#u-username").focus();
+}
+$("#new-user").onclick = () => editUser(null);
+function showSecret(title, user, pw) { $("#sec-title").textContent = title; $("#sec-user").textContent = user; $("#sec-pw").textContent = pw; $("#secret-dlg").showModal(); }
+const patchUser = (id, json) => api("/api/users/" + encodeURIComponent(id), { method: "PATCH", json });
+$("#user-form").onsubmit = async (e) => {
+  e.preventDefault(); const role = $("#u-role").value, body = { display_name: $("#u-name").value, role, department: $(role === "agent" ? "#u-team" : "#u-dept").value };
+  try {
+    if (editing) {
+      if (role !== editing.role && !confirm(`把 ${editing.display_name} 的角色从「${ROLES[editing.role][0]}」改为「${ROLES[role][0]}」？对方需要重新登录。`)) return;
+      await patchUser(editing.id, { ...body, confirm: true });
+      if (editing.id === ME.id) { leaving = true; return location.reload(); }
+      $("#user-dlg").close(); toast("已保存");
+    } else {
+      const r = await api("/api/users", { json: { ...body, username: $("#u-username").value, password: $("#u-pw").value || null } });
+      $("#user-dlg").close(); if (r.initial_password) showSecret("用户已创建", r.user.username, r.initial_password); else toast("用户已创建");
+    }
+    loadUsers();
+  } catch (x) { $("#u-msg").textContent = x.message; }
+};
+$("#user-table").onclick = async (e) => {
+  const b = e.target.closest("[data-u]"); if (!b) return; const u = USERS.find((x) => x.id === b.dataset.id);
+  try {
+    if (b.dataset.u === "edit") return editUser(u);
+    if (b.dataset.u === "toggle") {
+      if (u.is_active && !confirm(`停用 ${u.display_name}（${u.username}）？对方会立即退出登录，已有的工单和记录会保留。`)) return;
+      await patchUser(u.id, { is_active: !u.is_active, confirm: true }); toast(u.is_active ? "已停用" : "已启用");
+    } else {
+      if (!confirm(`重置 ${u.display_name}（${u.username}）的密码？对方会立即退出登录。`)) return;
+      const pw = [...crypto.getRandomValues(new Uint8Array(12))].map((n) => "abcdefghijkmnpqrstuvwxyz23456789"[n % 32]).join("");
+      await patchUser(u.id, { password: pw, confirm: true }); showSecret("密码已重置", u.username, pw);
+    }
+    loadUsers();
+  } catch (x) { toast(x.message); }
+};
+
 /* ---------- 全局 ---------- */
-function show(tab) { if ($("#tab-" + tab).classList.contains("on")) return; closeDoc(); $$("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab)); $$(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + tab)); ({ tickets: loadTickets, kb: loadKb, eval: () => { loadEval(); loadAudit(); } })[tab]?.(); }
+function show(tab) { if ($("#tab-" + tab).classList.contains("on")) return; closeDoc(); $$("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab)); $$(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + tab)); ({ tickets: loadTickets, kb: loadKb, eval: () => { loadEval(); loadAudit(); }, users: loadUsers })[tab]?.(); }
 async function health() {
   const e = $("#engine");
   try { const h = await api("/api/health"); e.className = "engine " + (h.llm_enabled ? "llm" : "ok"); e.innerHTML = `<i></i><span>${h.llm_enabled ? "LLM 增强" : "离线混合检索"}</span><span class="mono">${h.chunks} 章节</span>`; $("#n-docs").textContent = h.docs_loaded; }
@@ -375,8 +493,8 @@ document.addEventListener("click", async (e) => {
   if (d.doc) openDoc(d.doc, d.sec, t);
   else if (d.q) send(d.q);
   else if (d.open) openSession(d.open);
-  else if (d.del) { if (S.busy) return toast("请等当前回答结束"); if (!confirm("删除这个会话？已提交的工单和审计日志会保留。")) return; try { await api("/api/sessions/" + d.del, { method: "DELETE" }); if (d.del === S.id) newSession(); else loadSessions(); } catch (x) { toast(x.message); } }
-  else if (d.rm) { if (!confirm(`删除 ${d.rm}？删除后将不再参与检索。`)) return; try { await api("/api/kb/doc/" + encodeURIComponent(d.rm), { method: "DELETE" }); closeDoc(); loadKb(); health(); toast("已删除"); } catch (x) { toast(x.message); } }
+  else if (d.del) { if (S.busy) return toast("请等当前回答结束"); if (!confirm("删除这个会话？已提交的工单和审计日志会保留。")) return; try { await api("/api/sessions/" + d.del + "?confirm=true", { method: "DELETE" }); if (d.del === S.id) newSession(); else loadSessions(); } catch (x) { toast(x.message); } }
+  else if (d.rm) { if (!confirm(`删除 ${d.rm}？删除后将不再参与检索。`)) return; try { await api("/api/kb/doc/" + encodeURIComponent(d.rm) + "?confirm=true", { method: "DELETE" }); closeDoc(); loadKb(); health(); toast("已删除"); } catch (x) { toast(x.message); } }
 });
 document.addEventListener("change", async (e) => {
   if (e.target.dataset.move && e.target.value) { try { await api(`/api/tickets/${e.target.dataset.move}/status`, { method: "PATCH", json: { status: e.target.value, actor: "服务台" } }); } catch (x) { toast(x.message); } loadTickets(); }
@@ -395,4 +513,19 @@ $("#file").onchange = (e) => { [...e.target.files].forEach((f) => upload(f)); e.
 drop.addEventListener("dragenter", () => { depth++; drop.classList.add("over"); }); drop.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; drop.classList.remove("over"); } });
 drop.addEventListener("drop", (e) => { depth = 0; drop.classList.remove("over"); [...e.dataTransfer.files].forEach((f) => upload(f)); });
 for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => e.preventDefault());
-welcome(); health(); loadSessions(); counts();
+async function start() {
+  const me = await api("/api/auth/me").catch(() => ({ provider: "none" })); document.body.classList.remove("boot");
+  if (me.provider !== "none") {
+    if (!me.authenticated) return showLogin();
+    ME = me.user; const tabs = TABS[ME.role], name = ME.display_name + (ME.department ? `（${ME.department}）` : "");
+    $$("nav button").forEach((b) => (b.hidden = !tabs.includes(b.dataset.tab)));
+    $("#me").hidden = false; $("#me-name").textContent = $("#me-name").title = name; $("#me-role").outerHTML = roleBadge(ME.role);
+    $("#requester-edit").hidden = true; $("#requester-fixed").hidden = false; $("#requester-fixed").innerHTML = `以 <b>${esc(name)}</b> 的身份提交`;
+    $("#open-settings").hidden = !can("admin"); $("#run-eval").hidden = !can("admin");
+    if (!tabs.includes("chat")) { $(".sess-head").hidden = $("#sessions").hidden = true; }
+    if (ME.must_change_password) return askPassword(true);
+    if (!tabs.includes("chat")) show(tabs[0]);
+  }
+  welcome(); health(); loadSessions(); counts();
+}
+start();

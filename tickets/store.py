@@ -38,6 +38,16 @@ AUDIT_ACTIONS = [
     "kb_doc_uploaded",
     "kb_doc_deleted",
     "settings_updated",
+    "session_deleted",
+    "login_success",
+    "login_failed",
+    "logout",
+    "password_changed",
+    "user_created",
+    "user_updated",
+    "user_disabled",
+    "role_changed",
+    "identity_override_attempt",
 ]
 
 # 合法的工单状态流转
@@ -55,6 +65,10 @@ TEAM_BY_CATEGORY = {
     "信息安全": "信息安全部",
     "其他": "综合服务台",
 }
+
+TEAM_SEP = " / "
+# 「人力资源部 / 行政部」表示两个部门共同受理，拆开后是可分配给处理人的部门
+TEAMS = list(dict.fromkeys(part for team in TEAM_BY_CATEGORY.values() for part in team.split(TEAM_SEP)))
 
 log = logging.getLogger("opsdesk")
 
@@ -85,6 +99,18 @@ def normalize_question(text: str) -> str:
 def audit_hash(prev_hash: str, created_at: str, actor: str, action: str, target_id: Optional[str], detail_json: str) -> str:
     raw = f"{prev_hash}|{created_at}|{actor}|{action}|{target_id or ''}|{detail_json}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def add_requester_id(conn: sqlite3.Connection, *tables: str) -> None:
+    """v0.3 起用不可变的用户 ID 判断归属，显示名只用于展示。旧记录没有账号，留空。"""
+    for table in tables:
+        if "requester_id" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN requester_id TEXT NOT NULL DEFAULT ''")
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_requester_id ON {table} (requester_id)")
+
+
+def with_name(detail: Dict[str, Any], display_name: str) -> Dict[str, Any]:
+    return {**detail, "display_name": display_name} if display_name else detail
 
 
 class StoreError(Exception):
@@ -180,6 +206,7 @@ class TicketStore:
             )
         with self._lock, self._conn(write=True) as conn:
             self._init_audit_chain(conn)
+            add_requester_id(conn, "tickets", "ticket_drafts")
 
     @staticmethod
     def _init_audit_chain(conn: sqlite3.Connection) -> None:
@@ -267,25 +294,30 @@ class TicketStore:
         source_question: str,
         requester: str,
         reason: str = "direct_request",
+        requester_id: str = "",
     ) -> Dict[str, Any]:
         draft_id = "DR-" + uuid.uuid4().hex[:10]
         ts = now_iso()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO ticket_drafts (draft_id, title, category, priority, assignee_team, description,
-                   source_question, requester, reason, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                (draft_id, title, category, priority, assignee_team, description, source_question, requester, reason, ts, ts),
+                   source_question, requester, requester_id, reason, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (draft_id, title, category, priority, assignee_team, description, source_question, requester, requester_id,
+                 reason, ts, ts),
             )
         return self.get_draft(draft_id)
 
-    def find_recent_pending(self, requester: str, question: str, minutes: int) -> Optional[Dict[str, Any]]:
-        """同一提交人在最近几分钟内、对同一问题已有的待确认草稿。"""
+    def find_recent_pending(
+        self, requester: str, question: str, minutes: int, requester_id: str = ""
+    ) -> Optional[Dict[str, Any]]:
+        """同一提交人在最近几分钟内、对同一问题已有的待确认草稿。有账号时按用户 ID 判断，重名不会合并。"""
+        who, args = ("requester_id = ?", (requester_id,)) if requester_id else ("requester = ? AND requester_id = ''", (requester,))
         key = normalize_question(question)
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM ticket_drafts WHERE status = 'pending' AND requester = ? ORDER BY rowid DESC LIMIT 200", (requester,)
+                f"SELECT * FROM ticket_drafts WHERE status = 'pending' AND {who} ORDER BY rowid DESC LIMIT 200", args
             ).fetchall()
         for r in rows:
             if datetime.fromisoformat(r["created_at"]) >= cutoff and normalize_question(r["source_question"]) == key:
@@ -322,7 +354,9 @@ class TicketStore:
         )
         return f"TK-{year}-{value:04d}"
 
-    def confirm_draft(self, draft_id: str, actor: str, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def confirm_draft(
+        self, draft_id: str, actor: str, overrides: Optional[Dict[str, Any]] = None, actor_name: str = ""
+    ) -> Dict[str, Any]:
         """人工确认草稿 → 生成正式工单。只有 pending 状态的草稿可以确认。"""
         overrides = overrides or {}
         with self._lock, self._conn(write=True) as conn:
@@ -348,8 +382,8 @@ class TicketStore:
             ts = now_iso()
             conn.execute(
                 """INSERT INTO tickets (id, title, category, priority, assignee_team, description, source_question,
-                   requester, status, draft_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
+                   requester, requester_id, status, draft_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
                 (
                     ticket_id,
                     fields["title"][:120],
@@ -359,6 +393,7 @@ class TicketStore:
                     fields["description"],
                     draft["source_question"],
                     draft["requester"],
+                    draft["requester_id"],
                     draft_id,
                     ts,
                     ts,
@@ -372,13 +407,13 @@ class TicketStore:
             actor,
             "ticket_confirmed",
             ticket_id,
-            {"draft_id": draft_id, "title": fields["title"], "category": fields["category"],
-             "priority": fields["priority"], "assignee_team": assignee,
-             "edited": {k: v for k, v in fields.items() if v != draft[k]}},
+            with_name({"draft_id": draft_id, "title": fields["title"], "category": fields["category"],
+                       "priority": fields["priority"], "assignee_team": assignee,
+                       "edited": {k: v for k, v in fields.items() if v != draft[k]}}, actor_name),
         )
         return self.get_ticket(ticket_id)
 
-    def cancel_draft(self, draft_id: str, actor: str) -> Dict[str, Any]:
+    def cancel_draft(self, draft_id: str, actor: str, actor_name: str = "") -> Dict[str, Any]:
         with self._lock, self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
             if row is None:
@@ -388,15 +423,16 @@ class TicketStore:
             conn.execute(
                 "UPDATE ticket_drafts SET status = 'cancelled', updated_at = ? WHERE draft_id = ?", (now_iso(), draft_id)
             )
-        self.add_audit(actor, "ticket_cancelled", draft_id, {"title": row["title"]})
+        self.add_audit(actor, "ticket_cancelled", draft_id, with_name({"title": row["title"]}, actor_name))
         return self.get_draft(draft_id)
 
-    def list_drafts(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
-        sql = "SELECT * FROM ticket_drafts"
-        args: List[Any] = []
-        if status:
-            sql += " WHERE status = ?"
-            args.append(status)
+    def list_drafts(self, status: Optional[str] = None, requester_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        clauses, args = [], []
+        for col, val in (("status", status or None), ("requester_id", requester_id)):
+            if val is not None:
+                clauses.append(f"{col} = ?")
+                args.append(val)
+        sql = "SELECT * FROM ticket_drafts" + (" WHERE " + " AND ".join(clauses) if clauses else "")
         sql += " ORDER BY created_at DESC"
         with self._conn() as conn:
             return [dict(r) for r in conn.execute(sql, args).fetchall()]
@@ -410,9 +446,16 @@ class TicketStore:
         return dict(row)
 
     def list_tickets(
-        self, status: Optional[str] = None, category: Optional[str] = None, priority: Optional[str] = None
+        self, status: Optional[str] = None, category: Optional[str] = None, priority: Optional[str] = None,
+        requester_id: Optional[str] = None, team: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
+        """传入 requester_id 时只返回本人的工单；同时传入 team 时再加上该团队受理的工单。"""
         clauses, args = [], []
+        if requester_id is not None:
+            # 两端补上分隔符再查找，只匹配完整的部门名；共同受理的工单两个部门都能看到
+            in_team = "instr(' / ' || assignee_team || ' / ', ' / ' || ? || ' / ') > 0"
+            clauses.append(f"(requester_id = ? OR {in_team})" if team else "requester_id = ?")
+            args.extend([requester_id, team] if team else [requester_id])
         for col, val in (("status", status), ("category", category), ("priority", priority)):
             if val:
                 clauses.append(f"{col} = ?")
@@ -426,7 +469,9 @@ class TicketStore:
         with self._conn() as conn:
             return int(conn.execute("SELECT COUNT(*) AS n FROM tickets").fetchone()["n"])
 
-    def update_status(self, ticket_id: str, new_status: str, actor: str, note: str = "") -> Dict[str, Any]:
+    def update_status(
+        self, ticket_id: str, new_status: str, actor: str, note: str = "", actor_name: str = ""
+    ) -> Dict[str, Any]:
         if new_status not in TICKET_STATUSES:
             raise ValueError(f"无效的状态：{new_status}")
         with self._lock, self._conn(write=True) as conn:
@@ -441,5 +486,7 @@ class TicketStore:
             conn.execute(
                 "UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?", (new_status, now_iso(), ticket_id)
             )
-        self.add_audit(actor, "ticket_status_updated", ticket_id, {"from": old, "to": new_status, "note": note})
+        self.add_audit(
+            actor, "ticket_status_updated", ticket_id, with_name({"from": old, "to": new_status, "note": note}, actor_name)
+        )
         return self.get_ticket(ticket_id)
