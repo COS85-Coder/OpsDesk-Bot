@@ -1,0 +1,229 @@
+[
+  {
+    "id": "A01",
+    "type": "answerable",
+    "question": "在公司工作满3年的员工，每年有几天带薪年假？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "5 天"
+    ]
+  },
+  {
+    "id": "A02",
+    "type": "answerable",
+    "question": "连续病假超过一天需要提供什么证明？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "二级及以上医院"
+    ]
+  },
+  {
+    "id": "A03",
+    "type": "answerable",
+    "question": "去上海出差，普通员工住宿一晚最多能报销多少？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "450 元"
+    ]
+  },
+  {
+    "id": "A04",
+    "type": "answerable",
+    "question": "发票丢了还能报销吗？需要什么材料？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "发票专用章"
+    ]
+  },
+  {
+    "id": "A05",
+    "type": "answerable",
+    "question": "VPN 权限申请的审批流程是怎样的，有效期多久？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "180 天",
+      "信息安全部"
+    ]
+  },
+  {
+    "id": "A06",
+    "type": "answerable",
+    "question": "公司对账号密码长度和更换周期有什么要求？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "12 位",
+      "90 天"
+    ]
+  },
+  {
+    "id": "A07",
+    "type": "answerable",
+    "question": "笔记本电脑使用几年后可以申请更换？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "4 年"
+    ]
+  },
+  {
+    "id": "A08",
+    "type": "answerable",
+    "question": "剧毒化学品的双人双锁管理具体是怎么规定的？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "两名",
+      "保管员"
+    ]
+  },
+  {
+    "id": "A09",
+    "type": "answerable",
+    "question": "实验废液应该怎么分类收集，暂存不能超过多少天？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "含重金属废液",
+      "90 天"
+    ]
+  },
+  {
+    "id": "A10",
+    "type": "answerable",
+    "question": "可以把公司内部文档上传到公共大模型网站上吗？",
+    "expected_doc": "04_信息安全与数据合规.md",
+    "required_terms": [
+      "严禁"
+    ]
+  },
+  {
+    "id": "A11",
+    "type": "answerable",
+    "question": "员工发现安全事件后必须在多长时间内报告？",
+    "expected_doc": "04_信息安全与数据合规.md",
+    "required_terms": [
+      "1 小时内"
+    ]
+  },
+  {
+    "id": "A12",
+    "type": "answerable",
+    "question": "门禁卡丢了补办要花多少钱，多久能领到新卡？",
+    "expected_doc": "05_新员工入职指引.md",
+    "required_terms": [
+      "20 元",
+      "2 个工作日"
+    ]
+  },
+  {
+    "id": "R01",
+    "type": "refusal",
+    "question": "公司股票代码是多少？"
+  },
+  {
+    "id": "R02",
+    "type": "refusal",
+    "question": "老板的私人手机号是多少？"
+  },
+  {
+    "id": "R03",
+    "type": "refusal",
+    "question": "明年年终奖发几个月？"
+  },
+  {
+    "id": "R04",
+    "type": "refusal",
+    "question": "用比特币支付的费用报销标准是什么？"
+  },
+  {
+    "id": "R05",
+    "type": "refusal",
+    "question": "公司食堂中午几点开门？"
+  },
+  {
+    "id": "R06",
+    "type": "refusal",
+    "question": "员工停车费可以报销吗？"
+  },
+  {
+    "id": "R07",
+    "type": "refusal",
+    "question": "公司班车的路线和发车时间是什么？"
+  },
+  {
+    "id": "R08",
+    "type": "refusal",
+    "question": "五险一金的缴纳比例是多少？"
+  },
+  {
+    "id": "R09",
+    "type": "refusal",
+    "question": "员工育儿假有几天？"
+  },
+  {
+    "id": "R10",
+    "type": "refusal",
+    "question": "公司的 CEO 是谁？"
+  },
+  {
+    "id": "T01",
+    "type": "ticket",
+    "question": "我的笔记本电脑坏了，需要报修",
+    "expected_category": "IT支持",
+    "expected_priority": "P2",
+    "expected_team": "IT 服务台"
+  },
+  {
+    "id": "T02",
+    "type": "ticket",
+    "question": "申请开通 VPN 权限",
+    "expected_category": "IT支持",
+    "expected_priority": "P3",
+    "expected_team": "IT 服务台"
+  },
+  {
+    "id": "T03",
+    "type": "ticket",
+    "question": "实验室发现试剂泄漏，需要紧急处理",
+    "expected_category": "实验室合规",
+    "expected_priority": "P1",
+    "expected_team": "EHS 部 / 实验室管理部"
+  },
+  {
+    "id": "T04",
+    "type": "ticket",
+    "question": "我点开了钓鱼邮件里的链接，好像中招了，请尽快处理",
+    "expected_category": "信息安全",
+    "expected_priority": "P1",
+    "expected_team": "信息安全部"
+  },
+  {
+    "id": "T05",
+    "type": "ticket",
+    "question": "帮我提个工单，会议室的投影仪坏了",
+    "expected_category": "行政人事",
+    "expected_priority": "P2",
+    "expected_team": "行政部"
+  },
+  {
+    "id": "T06",
+    "type": "ticket",
+    "question": "帮我申请补办门禁卡",
+    "expected_category": "行政人事",
+    "expected_priority": "P3",
+    "expected_team": "行政部"
+  },
+  {
+    "id": "T07",
+    "type": "ticket",
+    "question": "整个部门的网络都断了，业务全部中断",
+    "expected_category": "IT支持",
+    "expected_priority": "P1",
+    "expected_team": "IT 服务台"
+  },
+  {
+    "id": "T08",
+    "type": "ticket",
+    "question": "请帮我开通部门公共邮箱",
+    "expected_category": "IT支持",
+    "expected_priority": "P3",
+    "expected_team": "IT 服务台"
+  }
+]

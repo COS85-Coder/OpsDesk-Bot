@@ -1,0 +1,305 @@
+[
+  {
+    "id": "HA01",
+    "type": "answerable",
+    "question": "工作满十五年的员工年假是多少天",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "10 天"
+    ]
+  },
+  {
+    "id": "HA02",
+    "type": "answerable",
+    "question": "当年没休完的年假可以顺延到什么时候？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "3 月 31 日"
+    ]
+  },
+  {
+    "id": "HA03",
+    "type": "answerable",
+    "question": "事假要提前多久申请？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "1 个工作日"
+    ]
+  },
+  {
+    "id": "HA04",
+    "type": "answerable",
+    "question": "出差每天的伙食补贴是多少",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "100 元"
+    ]
+  },
+  {
+    "id": "HA05",
+    "type": "answerable",
+    "question": "部门负责人本人请假由谁审批？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "分管副总经理"
+    ]
+  },
+  {
+    "id": "HA06",
+    "type": "answerable",
+    "question": "报销审核通过后几天能到账？",
+    "expected_doc": "01_请假与报销制度.md",
+    "required_terms": [
+      "5 个工作日"
+    ]
+  },
+  {
+    "id": "HA07",
+    "type": "answerable",
+    "question": "忘记域账号密码了怎么重置？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "手机验证码"
+    ]
+  },
+  {
+    "id": "HA08",
+    "type": "answerable",
+    "question": "数据库管理员权限需要哪些人审批？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "IT 总监"
+    ]
+  },
+  {
+    "id": "HA09",
+    "type": "answerable",
+    "question": "IT 服务台周几点到几点有人值班？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "8:30"
+    ]
+  },
+  {
+    "id": "HA10",
+    "type": "answerable",
+    "question": "笔记本返厂维修最长需要多久？",
+    "expected_doc": "02_IT设备与账号申请.md",
+    "required_terms": [
+      "10 个工作日"
+    ]
+  },
+  {
+    "id": "HA11",
+    "type": "answerable",
+    "question": "申购一万元以上的试剂要谁审批？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "分管副总经理"
+    ]
+  },
+  {
+    "id": "HA12",
+    "type": "answerable",
+    "question": "化学品溅到眼睛里应该怎么办？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "15 分钟"
+    ]
+  },
+  {
+    "id": "HA13",
+    "type": "answerable",
+    "question": "危化品库存多久盘点一次？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "每周"
+    ]
+  },
+  {
+    "id": "HA14",
+    "type": "answerable",
+    "question": "废液桶最多能装多满？",
+    "expected_doc": "03_实验室安全与试剂申购.md",
+    "required_terms": [
+      "80%"
+    ]
+  },
+  {
+    "id": "HA15",
+    "type": "answerable",
+    "question": "客户手机号对外分享前怎么脱敏？",
+    "expected_doc": "04_信息安全与数据合规.md",
+    "required_terms": [
+      "前 3 位"
+    ]
+  },
+  {
+    "id": "HA16",
+    "type": "answerable",
+    "question": "私人 U 盘可以接入公司电脑吗？",
+    "expected_doc": "04_信息安全与数据合规.md",
+    "required_terms": [
+      "禁止"
+    ]
+  },
+  {
+    "id": "HA17",
+    "type": "answerable",
+    "question": "员工离职后邮箱会保留多久？",
+    "expected_doc": "04_信息安全与数据合规.md",
+    "required_terms": [
+      "30 天"
+    ]
+  },
+  {
+    "id": "HA18",
+    "type": "answerable",
+    "question": "入职第一天要带哪些证件？",
+    "expected_doc": "05_新员工入职指引.md",
+    "required_terms": [
+      "身份证原件"
+    ]
+  },
+  {
+    "id": "HA19",
+    "type": "answerable",
+    "question": "新员工导师带教期是多长时间？",
+    "expected_doc": "05_新员工入职指引.md",
+    "required_terms": [
+      "3 个月"
+    ]
+  },
+  {
+    "id": "HA20",
+    "type": "answerable",
+    "question": "转正申请要在试用期结束前多少天提交？",
+    "expected_doc": "05_新员工入职指引.md",
+    "required_terms": [
+      "15 天"
+    ]
+  },
+  {
+    "id": "HR01",
+    "type": "refusal",
+    "question": "公司的注册资本是多少？"
+  },
+  {
+    "id": "HR02",
+    "type": "refusal",
+    "question": "公司附近有什么好吃的餐厅？"
+  },
+  {
+    "id": "HR03",
+    "type": "refusal",
+    "question": "产假可以休多久？"
+  },
+  {
+    "id": "HR04",
+    "type": "refusal",
+    "question": "公司去年的营业额是多少？"
+  },
+  {
+    "id": "HR05",
+    "type": "refusal",
+    "question": "宿舍水电费怎么算？"
+  },
+  {
+    "id": "HR06",
+    "type": "refusal",
+    "question": "员工股票期权什么时候行权？"
+  },
+  {
+    "id": "HR07",
+    "type": "refusal",
+    "question": "世界杯冠军是哪个国家？"
+  },
+  {
+    "id": "HR08",
+    "type": "refusal",
+    "question": "用 Python 怎么写快速排序？"
+  },
+  {
+    "id": "HR09",
+    "type": "refusal",
+    "question": "公司的健身房怎么预约？"
+  },
+  {
+    "id": "HR10",
+    "type": "refusal",
+    "question": "董事长的家庭住址在哪里？"
+  },
+  {
+    "id": "HR11",
+    "type": "refusal",
+    "question": "明天北京会下雨吗？"
+  },
+  {
+    "id": "HR12",
+    "type": "refusal",
+    "question": "结婚礼金公司发多少？"
+  },
+  {
+    "id": "HR13",
+    "type": "refusal",
+    "question": "公司团建今年去哪里玩？"
+  },
+  {
+    "id": "HR14",
+    "type": "refusal",
+    "question": "孩子上学可以申请教育补贴吗？"
+  },
+  {
+    "id": "HR15",
+    "type": "refusal",
+    "question": "竞争对手的产品价格是多少？"
+  },
+  {
+    "id": "HT01",
+    "type": "ticket",
+    "question": "我的电脑蓝屏了，麻烦安排人维修",
+    "expected_category": "IT支持",
+    "expected_priority": "P2",
+    "expected_team": "IT 服务台"
+  },
+  {
+    "id": "HT02",
+    "type": "ticket",
+    "question": "服务器宕机了，全公司都登录不了系统",
+    "expected_category": "IT支持",
+    "expected_priority": "P1",
+    "expected_team": "IT 服务台"
+  },
+  {
+    "id": "HT03",
+    "type": "ticket",
+    "question": "帮我提个工单，办公室空调坏了",
+    "expected_category": "行政人事",
+    "expected_priority": "P2",
+    "expected_team": "行政部"
+  },
+  {
+    "id": "HT04",
+    "type": "ticket",
+    "question": "实验室废液桶打翻了，洒了一地，请派人处理",
+    "expected_category": "实验室合规",
+    "expected_priority": "P1",
+    "expected_team": "EHS 部 / 实验室管理部"
+  },
+  {
+    "id": "HT05",
+    "type": "ticket",
+    "question": "我的账号被盗了，请尽快处理",
+    "expected_category": "信息安全",
+    "expected_priority": "P1",
+    "expected_team": "信息安全部"
+  },
+  {
+    "id": "HT06",
+    "type": "ticket",
+    "question": "申请开通共享盘读写权限",
+    "expected_category": "IT支持",
+    "expected_priority": "P3",
+    "expected_team": "IT 服务台"
+  }
+]

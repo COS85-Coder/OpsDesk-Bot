@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*.db*
+data/uploads/
+screenshots_check/
+*.zip
+.env
+*.log
+.release/

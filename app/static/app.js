@@ -1,0 +1,378 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const icon = (n, c = "") => `<svg class="${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const CATS = ["IT支持", "行政人事", "实验室合规", "信息安全", "其他"];
+const TEAMS = { "IT支持": "IT 服务台", "行政人事": "人力资源部 / 行政部", "实验室合规": "EHS 部 / 实验室管理部", "信息安全": "信息安全部", "其他": "综合服务台" };
+const TSTATUS = { open: ["待处理", "amber"], in_progress: ["处理中", "cyan"], resolved: ["已解决", "green"], closed: ["已关闭", "dim"] };
+const NEXT = { open: ["in_progress", "resolved", "closed"], in_progress: ["resolved", "closed", "open"], resolved: ["closed", "in_progress"], closed: [] };
+const REPLY = { answered: ["依据原文作答", "green"], refused: ["知识库没有依据", "rose"], ticket_draft: ["工单待您确认", "amber"], smalltalk: ["使用说明", "dim"] };
+const HOOK = { sent: ["通知已发送", "green"], failed: ["通知发送失败", "rose"], skipped: ["未发送通知", "dim"] };
+const ACTIONS = {
+  kb_query: "知识问答", kb_refusal: "拒答", ticket_drafted: "生成草稿", ticket_draft_reused: "沿用草稿", ticket_confirmed: "确认工单",
+  ticket_cancelled: "取消草稿", ticket_status_updated: "变更状态", webhook_delivery: "工单通知", webhook_test: "测试通知",
+  kb_doc_uploaded: "上传文档", kb_doc_deleted: "删除文档", settings_updated: "修改配置",
+};
+const STARTERS = [
+  ["查制度", "请事假要找谁审批？"], ["查标准", "一线城市普通员工出差住宿标准是多少？"],
+  ["报修", "我的笔记本电脑坏了，需要报修"], ["申请权限", "申请开通 VPN 权限"],
+];
+const tag = ([t, c]) => `<span class="tag c-${c}">${t}</span>`;
+const time = (iso) => (iso || "").slice(5, 16).replace("T", " ");
+const size = (n) => (n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB");
+
+async function api(path, opt = {}) {
+  const o = { ...opt };
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers = { "Content-Type": "application/json" }; o.method ||= "POST"; }
+  let r;
+  try { r = await fetch(path, o); } catch { throw new Error("连接不上服务，请确认程序还在运行"); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "填写的内容不符合要求，请检查后重试");
+  return d;
+}
+let toastTimer;
+function toast(t) { const e = $("#toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), 3200); }
+
+/* ---------- Markdown（先转义，再加标签） ---------- */
+function inline(s) {
+  return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+}
+function md(text, line = inline) {
+  const L = text.split("\n"); let out = "", i = 0;
+  const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const LI = /^(\s*)([-*]|\d+[.)])\s+(.*)$/;
+  function list(ind) {
+    const ord = /\d/.test(L[i].match(LI)[2]); let h = ord ? `<ol start="${parseInt(L[i].match(LI)[2])}">` : "<ul>";
+    while (i < L.length) {
+      const m = L[i].match(LI); if (!m || m[1].length < ind) break;
+      if (m[1].length > ind) { h = h.replace(/<\/li>$/, "") + list(m[1].length) + "</li>"; continue; }
+      h += "<li>" + line(m[3]) + "</li>"; i++;
+    }
+    return h + (ord ? "</ol>" : "</ul>");
+  }
+  while (i < L.length) {
+    const s = L[i];
+    if (!s.trim()) { i++; continue; }
+    const h = s.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { out += `<h3 class="l${h[1].length}">${line(h[2])}</h3>`; i++; continue; }
+    if (LI.test(s)) { out += list(s.match(LI)[1].length); continue; }
+    if (s.trim().startsWith("|")) {
+      const rows = []; while (i < L.length && L[i].trim().startsWith("|")) rows.push(L[i++]);
+      const sep = rows[1] && /^[\s|:-]+$/.test(rows[1]);
+      const body = rows.slice(sep ? 2 : 0).map((r) => "<tr>" + cells(r).map((c) => "<td>" + line(c) + "</td>").join("") + "</tr>").join("");
+      out += "<table>" + (sep ? "<thead><tr>" + cells(rows[0]).map((c) => "<th>" + line(c) + "</th>").join("") + "</tr></thead>" : "") + "<tbody>" + body + "</tbody></table>"; continue;
+    }
+    if (s.startsWith(">")) { const q = []; while (i < L.length && L[i].startsWith(">")) q.push(line(L[i++].replace(/^>\s?/, ""))); out += "<blockquote>" + q.join("<br>") + "</blockquote>"; continue; }
+    out += "<p>" + line(s) + "</p>"; i++;
+  }
+  return out;
+}
+
+/* ---------- 回答渲染 ---------- */
+const citeBtn = (c, n) => `<button type="button" class="cite" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}" title="查看原文：${esc(c.section_title)}">${n}</button>`;
+function answerHtml(text, cites) {
+  let html = "";
+  for (const part of text.split(/^(根据《.+》§ .+：)$/m)) {
+    const m = part.match(/^根据《(.+)》§ (.+)：$/);
+    if (m) {
+      const n = cites.findIndex((c) => c.doc_name === m[1] && c.section_title === m[2]);
+      html += `<div class="src"><span>${esc(m[2])}</span>${n >= 0 ? citeBtn(cites[n], n + 1) : ""}</div>`;
+    } else html += md(part, (s) => inline(s).replace(/\[(\d+)\]/g, (x, n) => (cites[n - 1] ? citeBtn(cites[n - 1], n) : x)));
+  }
+  return html;
+}
+const place = (c) => (c.page ? `第 ${c.page} 页 · ` : "") + `L${c.line_start}-${c.line_end}`;
+
+function stepHtml(s) {
+  const d = s.detail || {}; let body = "", color = "var(--cyan)";
+  if (s.status === "skipped") color = "#4B5364";
+  if (s.key === "intent") {
+    body = d.used ? `<div class="kv">结合上文 <b>${esc(d.resolved_query)}</b></div>` : "";
+    body += `<div class="kv">${esc(d.reason)}</div>`;
+  } else if (s.key === "retrieval" && d.candidates) {
+    const ok = d.confidence >= d.threshold; color = ok ? "var(--green)" : "var(--rose)";
+    body = `<div class="meter" style="--c:${color}"><span class="mono">置信度 ${d.confidence.toFixed(3)}</span><span class="trk"><i style="width:${Math.min(100, d.confidence * 100)}%"></i><u style="left:${d.threshold * 100}%"></u></span><span class="mono dim">阈值 ${d.threshold}</span></div>
+      <div class="kv">${esc(d.method)} · 共 ${d.chunks_total} 个章节${d.oov_terms.length ? " · 库中没有：<b>" + esc(d.oov_terms.slice(0, 6).join("、")) + "</b>" : ""}</div>` +
+      d.candidates.map((c) => `<button type="button" class="cand" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}"><span><b class="n">${esc(c.section_title)}</b>${c.cited ? '<span class="badge">已引用</span>' : ""}<span class="mono">BM25 ${c.score.toFixed(2)}</span></span><p>${esc(c.snippet.replace(/\|?\s*-{3,}\s*/g, " ").replace(/[|\s]+/g, " ").replace(/^ ?- /, ""))}</p></button>`).join("");
+  } else if (s.key === "decision") {
+    color = { answer: "var(--green)", refuse: "var(--rose)", ticket_draft: "var(--amber)" }[d.decision];
+    body = `<div class="kv">${esc(d.rule)}</div>`;
+  } else if (s.key === "timing") {
+    color = "#4B5364";
+    body = `<div class="kv mono">${d.breakdown.map((b) => esc(b.title) + " " + b.ms + " ms").join("  /  ")}</div>`;
+  }
+  return `<div class="st" style="--c:${color}"><div class="st-h"><b>${esc(s.title)}</b><span>${esc(s.summary)}</span>${s.key === "timing" ? "" : `<span class="mono">${s.ms} ms</span>`}</div>${body}</div>`;
+}
+
+class Reply {
+  constructor() {
+    this.el = document.createElement("div"); this.el.className = "a";
+    this.el.innerHTML = `<div class="trace"><button type="button" aria-expanded="false">${icon("chev", "chev")}<b>思考与工具轨迹</b><span class="sum">正在处理</span><span class="mono"></span></button><div class="steps"></div></div><div class="status"></div><div class="md caret"></div><div class="extra"></div>`;
+    this.steps = []; this.text = ""; this.cites = [];
+    $(".trace > button", this.el).onclick = (e) => { const o = $(".trace", this.el).classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", o); };
+  }
+  trace(s) {
+    this.steps.push(s); $(".steps", this.el).insertAdjacentHTML("beforeend", stepHtml(s));
+    if (s.key === "timing") $(".trace .mono", this.el).textContent = s.ms + " ms"; else $(".sum", this.el).textContent = s.summary;
+    if (s.key === "retrieval") this.cites = (s.detail.candidates || []).filter((c) => c.cited);
+  }
+  delta(t) { this.text += t; $(".md", this.el).innerHTML = answerHtml(this.text, this.cites); }
+  final(p) {
+    this.cites = p.citations || [];
+    const m = $(".md", this.el); m.classList.remove("caret"); m.innerHTML = answerHtml(p.answer, this.cites);
+    $(".status", this.el).innerHTML = REPLY[p.status] ? tag(REPLY[p.status]) : "";
+    const x = $(".extra", this.el); x.innerHTML = "";
+    if (this.cites.length) x.innerHTML = '<div class="cites">' + this.cites.map((c, i) => `<button type="button" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}"><span class="cite">${i + 1}</span><span class="n">${esc(c.doc_name)} · ${esc(c.section_title)}</span><span class="mono">${place(c)}</span></button>`).join("") + "</div>";
+    if (p.draft) x.append(ticketCard(p.draft));
+  }
+  fail(msg, retry) {
+    const m = $(".md", this.el); m.classList.remove("caret");
+    m.innerHTML = `<span class="err">${esc(msg)}<button type="button" class="link">重试</button></span>`; $("button", m).onclick = retry;
+    if (!this.steps.length) $(".trace", this.el).remove();
+  }
+}
+
+/* ---------- 工单卡片 ---------- */
+function ticketCard(d) {
+  const el = $("#tpl-ticket").content.firstElementChild.cloneNode(true); el.dataset.draft = d.draft_id;
+  $("[data-id]", el).textContent = d.draft_id;
+  const f = (k) => $(`[data-f=${k}]`, el);
+  f("category").innerHTML = CATS.map((c) => `<option>${c}</option>`).join("");
+  for (const k of ["title", "category", "description"]) f(k).value = d[k];
+  let pri = d.priority; const team = () => ($("[data-team]", el).textContent = f("category").value === d.category ? d.assignee_team : TEAMS[f("category").value]);
+  const paint = () => $$("[data-pri] button", el).forEach((b) => { b.classList.toggle("on", b.dataset.v === pri); b.setAttribute("aria-pressed", b.dataset.v === pri); });
+  $$("[data-pri] button", el).forEach((b) => (b.onclick = () => { pri = b.dataset.v; paint(); })); f("category").onchange = team; paint(); team();
+  const busy = (b) => $$(".tk-f button", el).forEach((x) => (x.disabled = b));
+  $("[data-ok]", el).onclick = async () => {
+    if (!f("title").value.trim()) { f("title").focus(); return toast("请填写标题"); }
+    busy(true);
+    try {
+      const r = await api("/api/tickets/confirm", { json: { draft_id: d.draft_id, actor: who(), title: f("title").value, category: f("category").value, priority: pri, description: f("description").value } });
+      settle(d.draft_id, "confirmed", r.ticket.id, r.webhook); counts();
+    } catch (e) { busy(false); toast(e.message); }
+  };
+  $("[data-cancel]", el).onclick = async () => {
+    busy(true);
+    try { await api(`/api/tickets/drafts/${d.draft_id}/cancel`, { json: { actor: who() } }); settle(d.draft_id, "cancelled"); } catch (e) { busy(false); toast(e.message); }
+  };
+  setState(el, d.status, d.ticket_id); return el;
+}
+function setState(el, st, id, hook) {
+  $("[data-state]", el).innerHTML = tag({ pending: ["等待确认", "amber"], confirmed: ["已提交", "green"], cancelled: ["已取消", "dim"] }[st]);
+  if (st === "pending") return;
+  el.classList.add("done"); $(".tk-h b", el).textContent = st === "confirmed" ? "工单已创建" : "工单草稿"; $(".res", el)?.remove();
+  if (st === "confirmed") el.insertAdjacentHTML("beforeend", `<div class="res"><span>编号 <b class="mono" style="color:var(--ink)">${esc(id)}</b></span>${hook ? tag(HOOK[hook.webhook_status]) + (hook.reason ? `<span class="dim">${esc(hook.reason)}</span>` : "") : ""}</div>`);
+}
+// 同一张草稿可能在多轮里出现，状态要一起更新
+const settle = (id, st, tid, hook) => $$(".tk").filter((e) => e.dataset.draft === id).forEach((e) => setState(e, st, tid, hook));
+
+/* ---------- 对话 ---------- */
+const S = { id: null, busy: false, token: 0 };
+const who = () => $("#requester").value.trim() || "员工";
+const stream = $("#stream"), scroller = $("#scroll");
+const near = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
+const bottom = () => (scroller.scrollTop = scroller.scrollHeight);
+function welcome() {
+  stream.innerHTML = `<div class="welcome"><h2>今天要处理什么？</h2><p>回答只依据公司制度原文，并标明出处。没有依据时会直接告诉您。</p><div class="starters">${STARTERS.map(([k, q]) => `<button type="button" data-q="${esc(q)}"><small>${k}</small><b>${esc(q)}</b>${icon("chev")}</button>`).join("")}</div></div>`;
+  $("#chat-title").textContent = "新会话"; $("#chat-meta").textContent = "";
+}
+const addUser = (t) => { const d = document.createElement("div"); d.className = "u"; d.innerHTML = "<div>" + esc(t) + "</div>"; stream.append(d); };
+
+async function send(q) {
+  q = q.trim(); if (!q || S.busy) return;
+  S.busy = true; $("#send").disabled = true; const token = ++S.token;
+  $(".welcome")?.remove(); addUser(q); const r = new Reply(); stream.append(r.el); bottom();
+  const live = () => token === S.token;
+  try {
+    if (!S.id) { S.id = (await api("/api/sessions", { json: {} })).id; $("#chat-title").textContent = q.slice(0, 30); }
+    const res = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: q, requester: who(), session_id: S.id }) });
+    if (!res.ok) throw new Error(res.status === 404 ? "这个会话已被删除，请新建会话" : "请求没有成功，请重试");
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "", finished = false;
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true }); let k;
+      while ((k = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, k); buf = buf.slice(k + 2);
+        const ev = block.match(/^event: (.*)$/m)?.[1], data = JSON.parse(block.match(/^data: (.*)$/m)?.[1] || "{}");
+        const stick = near();
+        if (ev === "trace") r.trace(data); else if (ev === "delta") r.delta(data.text); else if (ev === "final") { r.final(data); finished = true; } else if (ev === "error") throw new Error(data.message);
+        if (live() && stick) bottom();
+      }
+    }
+    if (!finished) throw new Error("回答中断了，请重试");
+  } catch (e) {
+    r.fail(e instanceof TypeError ? "连接不上服务，请确认程序还在运行" : e.message, () => { r.el.previousElementSibling?.remove(); r.el.remove(); send(q); });
+  }
+  S.busy = false; $("#send").disabled = false; loadSessions();
+}
+async function loadSessions() {
+  const { sessions } = await api("/api/sessions").catch(() => ({ sessions: [] }));
+  $("#sessions").innerHTML = sessions.map((s) => `<div class="sess ${s.id === S.id ? "on" : ""}"><button type="button" data-open="${s.id}" title="${esc(s.title)}">${esc(s.title)}</button><button type="button" class="del" data-del="${s.id}" aria-label="删除会话">${icon("trash")}</button></div>`).join("") || '<div class="empty-s">还没有会话</div>';
+  const cur = sessions.find((s) => s.id === S.id);
+  if (cur) { $("#chat-title").textContent = cur.title; $("#chat-meta").textContent = cur.message_count / 2 + " 轮"; }
+}
+async function openSession(id) {
+  if (S.busy) return toast("请等当前回答结束");
+  try {
+    const s = await api("/api/sessions/" + id); S.id = id; S.token++; stream.innerHTML = "";
+    if (!s.messages.length) welcome();
+    for (const m of s.messages) { if (m.role === "user") addUser(m.content); else { const r = new Reply(); m.payload.trace.forEach((t) => r.trace(t)); r.final(m.payload); stream.append(r.el); } }
+    show("chat"); loadSessions(); bottom();
+  } catch (e) { toast(e.message); }
+}
+function newSession() { if (S.busy) return toast("请等当前回答结束"); S.id = null; S.token++; welcome(); closeDoc(); show("chat"); loadSessions(); $("#input").focus(); }
+
+/* ---------- 原文抽屉 ---------- */
+let opener = null;
+async function openDoc(name, sec, from) {
+  let d; try { d = await api("/api/kb/doc/" + encodeURIComponent(name)); } catch (e) { return toast(e.message.includes("不存在") ? "这份文档已被删除" : e.message); }
+  opener = from || null; $("#d-title").textContent = d.title; $("#d-meta").textContent = `${d.doc_name} · ${d.line_count} 行`;
+  const plain = d.type !== "md";
+  $("#d-body").innerHTML = d.sections.map((s) => {
+    const hl = sec && s.section_id === sec;
+    const h = s.heading ? `<h3 class="l${s.heading_level}">${inline(s.heading)}</h3>` : "";
+    return `<div class="sec ${hl ? "hl" : ""}">${hl ? `<div class="ln mono"><span>引用位置</span><span>${place(s)}</span></div>` : ""}<div class="md ${plain ? "plain" : ""}">${h}${plain ? esc(s.content) : md(s.content)}</div></div>`;
+  }).join("");
+  $("#app").classList.add("open"); $("#drawer").inert = false;
+  $$(".cite").forEach((c) => c.classList.toggle("on", !!sec && (c.dataset.sec || c.parentElement.dataset.sec) === sec));
+  const hl = $(".hl", $("#d-body")), body = $("#d-body");
+  body.scrollTop = 0; if (hl) body.scrollTo({ top: Math.max(0, hl.offsetTop - body.offsetTop - 70), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function closeDoc() { $("#app").classList.remove("open"); $("#drawer").inert = true; $$(".cite.on").forEach((c) => c.classList.remove("on")); if (opener?.isConnected) opener.focus({ preventScroll: true }); opener = null; }
+
+/* ---------- 工单中心 ---------- */
+const opts = (all, list) => `<option value="">${all}</option>` + list.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+$("#f-status").innerHTML = opts("全部状态", Object.entries(TSTATUS).map(([k, v]) => [k, v[0]])); $("#f-cat").innerHTML = opts("全部分类", CATS.map((c) => [c, c])); $("#f-pri").innerHTML = opts("全部优先级", ["P1", "P2", "P3"].map((p) => [p, p])); $("#f-audit").innerHTML = opts("全部操作", Object.entries(ACTIONS));
+async function loadTickets() {
+  try {
+    const { tickets: all } = await api("/api/tickets"); const [s, c, p] = ["#f-status", "#f-cat", "#f-pri"].map((x) => $(x).value);
+    const rows = all.filter((t) => (!s || t.status === s) && (!c || t.category === c) && (!p || t.priority === p));
+    $("#tickets-meta").textContent = `${rows.length} / ${all.length}`; $("#n-tickets").textContent = all.length || "";
+    $("#ticket-stats").innerHTML = Object.entries(TSTATUS).map(([k, v]) => `<div><b>${all.filter((t) => t.status === k).length}</b><span>${v[0]}</span></div>`).join("");
+    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------- 知识库 ---------- */
+async function loadKb() {
+  try {
+    const d = await api("/api/kb/docs"); $("#kb-meta").textContent = `${d.docs.length} 份文档 · ${d.total_sections} 个章节`; $("#n-docs").textContent = d.docs.length; $("#max-mb").textContent = d.max_upload_mb;
+    $("#kb-table").innerHTML = `<table class="t"><thead><tr><th>文档</th><th>格式</th><th>来源</th><th class="num">章节</th><th class="num">字数</th><th class="num">大小</th><th>更新时间</th><th></th></tr></thead><tbody>${d.docs.map((x) => `<tr><td class="main">${esc(x.doc_name)}</td><td><span class="badge">${x.type.toUpperCase()}</span></td><td>${tag(x.source === "builtin" ? ["内置", "dim"] : ["已上传", "cyan"])}</td><td class="num mono">${x.section_count}</td><td class="num mono">${x.char_count.toLocaleString()}</td><td class="num mono nw">${size(x.size_bytes)}</td><td class="mono nw dim">${time(x.updated_at)}</td><td class="act"><button type="button" data-doc="${esc(x.doc_name)}">预览</button>${x.deletable ? `<button type="button" class="rm" data-rm="${esc(x.doc_name)}">删除</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
+    for (const [n, m] of Object.entries(d.errors)) toast(n + "：" + m);
+  } catch (e) { toast(e.message); }
+}
+function upload(file, overwrite = false) {
+  const row = document.createElement("div"); row.className = "upl"; row.innerHTML = `<span>${esc(file.name)}</span><span class="mono">0%</span><i></i>`; $("#uploads").prepend(row);
+  const [, label, bar] = row.children, fail = (t) => { row.classList.add("bad"); label.textContent = t; };
+  const max = +$("#max-mb").textContent; if (file.size > max * 1048576) return fail(`超过 ${max} MB 上限`);
+  const fd = new FormData(); fd.append("file", file); fd.append("overwrite", overwrite);
+  const x = new XMLHttpRequest(); x.open("POST", "/api/kb/upload");
+  x.upload.onprogress = (e) => { const p = Math.round((e.loaded / e.total) * 90); bar.style.width = p + "%"; label.textContent = p >= 90 ? "正在建立索引" : p + "%"; };
+  x.onerror = () => fail("上传中断，请重试");
+  x.onload = () => {
+    let d = {}; try { d = JSON.parse(x.responseText); } catch {}
+    if (x.status === 201) { bar.style.width = "100%"; row.classList.add("ok"); label.textContent = `已入库，${d.doc.section_count} 个章节`; loadKb(); health(); setTimeout(() => row.remove(), 6000); }
+    else if (x.status === 409 && /已存在/.test(d.detail) && !overwrite && confirm(`${file.name} 已存在，要用新文件覆盖吗？`)) { row.remove(); upload(file, true); }
+    else fail(d.detail || "上传失败");
+  };
+  x.send(fd);
+}
+
+/* ---------- 评测与审计 ---------- */
+function bars(m) {
+  const safe = m.tickets_written_without_confirmation === 0;
+  const rows = [["有据作答", m.answerable_passed, m.answerable_total], ["超范围拒答", m.refusal_passed, m.refusal_total], ["工单字段抽取", m.ticket_passed, m.ticket_total], ["未确认不落库", safe ? 1 : 0, 1]];
+  return `<svg viewBox="0 0 560 146" role="img" aria-label="分项通过率">${rows.map(([n, a, b], i) => { const y = 10 + i * 36, w = b ? (a / b) * 330 : 0, c = a === b ? "#10B981" : "#F59E0B"; return `<text class="zh" x="0" y="${y + 12}" font-size="13" fill="#C6CCD8">${n}</text><rect x="112" y="${y + 3}" width="330" height="10" fill="rgba(255,255,255,.07)"/><rect x="112" y="${y + 3}" width="${w}" height="10" fill="${c}"/><text x="560" y="${y + 13}" font-size="13" text-anchor="end" fill="#EEF1F6">${i === 3 ? "误写 " + m.tickets_written_without_confirmation : a + " / " + b}</text>`; }).join("")}</svg>`;
+}
+function ring(a, b) {
+  const p = b ? a / b : 0, C = 2 * Math.PI * 52, c = p === 1 ? "#10B981" : "#F59E0B";
+  return `<svg viewBox="0 0 128 128" role="img" aria-label="总体通过率 ${Math.round(p * 100)}%"><circle cx="64" cy="64" r="52" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="8"/><circle cx="64" cy="64" r="52" fill="none" stroke="${c}" stroke-width="8" stroke-dasharray="${p * C} ${C}" transform="rotate(-90 64 64)"/><text x="64" y="70" text-anchor="middle" font-size="24" font-weight="600" fill="#EEF1F6">${+(p * 100).toFixed(1)}%</text><text x="64" y="88" text-anchor="middle" font-size="11" fill="#8A93A5">${a} / ${b}</text></svg>`;
+}
+function renderEval(d) {
+  if (!d.available) { $("#eval-body").innerHTML = '<div class="panel nil">还没有评测结果，点击右上角运行。</div>'; return; }
+  const m = d.metrics, l = d.cases.map((c) => c.latency_ms).sort((a, b) => a - b), q = (p) => l[Math.min(l.length - 1, Math.ceil(p * l.length) - 1)].toFixed(2);
+  $("#eval-meta").textContent = time(d.generated_at) + " 运行";
+  const h = d.holdout, hm = h?.metrics, bad = h ? h.cases.filter((c) => !c.passed) : [], mainBad = d.cases.filter((c) => !c.passed);
+  const failList = (cs) => "<ul>" + cs.map((c) => `<li>${esc(c.question)} <span class="dim">${esc(c.failures[0])}</span></li>`).join("") + "</ul>";
+  $("#eval-body").innerHTML = `<div class="ev"><div class="ring"><h2>主评测通过率</h2>${ring(m.overall_passed, d.total_cases)}<p>规则调试时使用过这 ${d.total_cases} 题</p></div><div><h2>分项结果</h2>${bars(m)}</div><div><h2>响应耗时</h2><div class="lat">${[["平均", m.avg_latency_ms.toFixed(2)], ["P50", q(0.5)], ["P95", q(0.95)], ["最慢", q(1)]].map(([k, v]) => `<div><span>${k}</span><b>${v} <small>ms</small></b></div>`).join("")}</div></div></div>` +
+    (mainBad.length ? `<div class="fails">${failList(mainBad)}</div>` : "") +
+    (h ? `<div class="hold"><div><b>保留测试</b><span class="big">${hm.overall_passed} / ${h.total_cases}</span></div><div>题目未参与调参，更接近真实表现。作答 ${hm.answerable_passed}/${hm.answerable_total}，拒答 ${hm.refusal_passed}/${hm.refusal_total}，工单 ${hm.ticket_passed}/${hm.ticket_total}</div>${bad.length ? '<div class="btns"><button type="button" class="link" id="show-fails">查看未通过的 ' + bad.length + " 题</button></div>" : ""}</div><div class="fails" id="fails" hidden>${failList(bad)}</div>` : "");
+  const b = $("#show-fails"); if (b) b.onclick = () => { const f = $("#fails"); f.hidden = !f.hidden; b.textContent = f.hidden ? `查看未通过的 ${bad.length} 题` : "收起"; };
+}
+const loadEval = () => api("/api/eval-report").then(renderEval).catch((e) => toast(e.message));
+function auditSummary(l) {
+  const d = l.detail;
+  if (l.action === "kb_query" || l.action === "kb_refusal") return esc(d.resolved_query || d.question) + ` <span class="mono dim">${(d.confidence ?? 0).toFixed(3)}</span>`;
+  if (l.action === "webhook_delivery" || l.action === "webhook_test") return esc((l.target_id || "测试") + (d.reason ? "，" + d.reason : ""));
+  if (l.action === "ticket_status_updated") return `${esc(l.target_id)} ${TSTATUS[d.from]?.[0]} → ${TSTATUS[d.to]?.[0]}`;
+  if (l.action === "settings_updated") return `大模型${d.llm_active ? "启用" : "未启用"}，通知${d.webhook_enabled ? "启用" : "未启用"}`;
+  return esc(d.title || d.question || l.target_id || "");
+}
+async function loadAudit() {
+  try {
+    const a = $("#f-audit").value, { logs } = await api("/api/audit?limit=200" + (a ? "&action=" + a : ""));
+    $("#audit-meta").textContent = logs.length >= 200 ? "最近 200 条" : `${logs.length} 条`;
+    $("#audit-table").innerHTML = logs.length ? `<table class="t"><thead><tr><th>时间</th><th>操作人</th><th>操作</th><th>内容</th><th>轨迹</th><th>通知</th></tr></thead><tbody>${logs.map((l) => `<tr><td class="mono nw dim">${time(l.timestamp)}</td><td class="nw">${esc(l.actor)}</td><td class="nw">${esc(ACTIONS[l.action] || l.action)}</td><td class="main">${auditSummary(l)}</td><td>${l.detail.trace ? `<details><summary>${l.detail.trace.length} 步</summary><pre>${esc(l.detail.trace.map((t) => t.title + "  " + t.summary + "  " + t.ms + " ms").join("\n"))}</pre></details>` : '<span class="dim">无</span>'}</td><td class="nw">${l.detail.webhook_status ? tag(HOOK[l.detail.webhook_status]) : '<span class="dim">无</span>'}</td></tr>`).join("")}</tbody></table>` : '<div class="nil">没有记录</div>';
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------- 设置 ---------- */
+const dlg = $("#settings"); let hookType = "feishu", clearKey = false;
+const say = (t, c = "") => { const m = $("#s-msg"); m.textContent = t; m.className = c; };
+const paintType = () => $$("#s-type button").forEach((b) => b.classList.toggle("on", b.dataset.v === hookType));
+function fillSettings(d) {
+  $("#s-llm-on").checked = d.llm.enabled; $("#s-base").value = d.llm.base_url; $("#s-model").value = d.llm.model; $("#s-key").value = ""; $("#s-key").placeholder = d.llm.api_key_masked || (d.llm.source === "env" ? "正在使用环境变量" : "sk-");
+  $("#s-clear").hidden = !d.llm.api_key_set; $("#s-hook-on").checked = d.webhook.enabled; $("#s-url").value = ""; $("#s-url").placeholder = d.webhook.url_masked || "https://"; hookType = d.webhook.type; clearKey = false; paintType();
+}
+async function saveSettings() {
+  const d = await api("/api/settings", { json: {
+    llm: { enabled: $("#s-llm-on").checked, base_url: $("#s-base").value, model: $("#s-model").value, api_key: $("#s-key").value || (clearKey ? "" : null) },
+    webhook: { enabled: $("#s-hook-on").checked, type: hookType, url: $("#s-url").value || null } } });
+  fillSettings(d); health(); return d;
+}
+$("#open-settings").onclick = async () => { try { fillSettings(await api("/api/settings")); say(""); dlg.showModal(); } catch (e) { toast(e.message); } };
+$("#s-close").onclick = () => dlg.close(); $("#settings-form").onsubmit = (e) => e.preventDefault();
+$$("#s-type button").forEach((b) => (b.onclick = () => { hookType = b.dataset.v; paintType(); }));
+$("#s-clear").onclick = () => { clearKey = true; $("#s-key").value = ""; $("#s-key").placeholder = "保存后清除"; };
+$("#s-save").onclick = async () => { try { await saveSettings(); say("已保存", "c-green"); } catch (e) { say(e.message, "c-rose"); } };
+$("#s-test").onclick = async (e) => {
+  const b = e.currentTarget; b.disabled = true; say("正在保存并发送测试消息");
+  try { await saveSettings(); const r = await api("/api/settings/test-webhook", { method: "POST" }); say(HOOK[r.webhook_status][0] + (r.reason ? "：" + r.reason : ""), "c-" + HOOK[r.webhook_status][1]); } catch (x) { say(x.message, "c-rose"); }
+  b.disabled = false;
+};
+
+/* ---------- 全局 ---------- */
+function show(tab) { if ($("#tab-" + tab).classList.contains("on")) return; closeDoc(); $$("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab)); $$(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + tab)); ({ tickets: loadTickets, kb: loadKb, eval: () => { loadEval(); loadAudit(); } })[tab]?.(); }
+async function health() {
+  const e = $("#engine");
+  try { const h = await api("/api/health"); e.className = "engine " + (h.llm_enabled ? "llm" : "ok"); e.innerHTML = `<i></i><span>${h.llm_enabled ? "LLM 增强" : "离线混合检索"}</span><span class="mono">${h.chunks} 章节</span>`; $("#n-docs").textContent = h.docs_loaded; }
+  catch { e.className = "engine bad"; e.innerHTML = "<i></i><span>服务未连接</span>"; }
+}
+const counts = () => api("/api/tickets").then((d) => ($("#n-tickets").textContent = d.count || "")).catch(() => {});
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-doc],[data-q],[data-open],[data-del],[data-rm]"); if (!t) return; const d = t.dataset;
+  if (d.doc) openDoc(d.doc, d.sec, t);
+  else if (d.q) send(d.q);
+  else if (d.open) openSession(d.open);
+  else if (d.del) { if (S.busy) return toast("请等当前回答结束"); if (!confirm("删除这个会话？已提交的工单和审计日志会保留。")) return; try { await api("/api/sessions/" + d.del, { method: "DELETE" }); if (d.del === S.id) newSession(); else loadSessions(); } catch (x) { toast(x.message); } }
+  else if (d.rm) { if (!confirm(`删除 ${d.rm}？删除后将不再参与检索。`)) return; try { await api("/api/kb/doc/" + encodeURIComponent(d.rm), { method: "DELETE" }); closeDoc(); loadKb(); health(); toast("已删除"); } catch (x) { toast(x.message); } }
+});
+document.addEventListener("change", async (e) => {
+  if (e.target.dataset.move && e.target.value) { try { await api(`/api/tickets/${e.target.dataset.move}/status`, { method: "PATCH", json: { status: e.target.value, actor: "服务台" } }); } catch (x) { toast(x.message); } loadTickets(); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.open && $("#app").classList.contains("open")) closeDoc(); });
+$$("nav button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+$("#new-session").onclick = newSession; $("#d-close").onclick = closeDoc;
+for (const s of ["#f-status", "#f-cat", "#f-pri"]) $(s).onchange = loadTickets; $("#f-audit").onchange = loadAudit;
+$("#run-eval").onclick = async (e) => { const b = e.currentTarget; b.disabled = true; b.classList.add("busy"); $("span", b).textContent = "评测中"; try { renderEval(await api("/api/eval/run", { method: "POST" })); toast("评测完成"); } catch (x) { toast(x.message); } b.disabled = false; b.classList.remove("busy"); $("span", b).textContent = "重新运行评测"; };
+const input = $("#input"), grow = () => { input.style.height = "auto"; input.style.height = Math.min(140, input.scrollHeight) + "px"; };
+input.oninput = grow;
+input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); } };
+$("#composer").onsubmit = (e) => { e.preventDefault(); if (S.busy || !input.value.trim()) return; const q = input.value; input.value = ""; grow(); send(q); };
+const drop = $("#drop"); let depth = 0;
+$("#file").onchange = (e) => { [...e.target.files].forEach((f) => upload(f)); e.target.value = ""; };
+drop.addEventListener("dragenter", () => { depth++; drop.classList.add("over"); }); drop.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; drop.classList.remove("over"); } });
+drop.addEventListener("drop", (e) => { depth = 0; drop.classList.remove("over"); [...e.dataTransfer.files].forEach((f) => upload(f)); });
+for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => e.preventDefault());
+welcome(); health(); loadSessions(); counts();
