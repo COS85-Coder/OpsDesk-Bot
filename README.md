@@ -127,6 +127,20 @@ v0.3.x 的工单只能改状态：处理人得去飞书群里回复，员工也�
 
 更多截图：[草稿卡（标题 / 分类 / 优先级）](screenshots_v04/v04_draft_top.png) · [知识库管理](screenshots_v04/v04_kb_manager.png) · [评测与审计](screenshots_v04/v04_eval.png)
 
+<details>
+<summary>历史版本界面（v0.2，想看演进的话可以展开）</summary>
+
+| 对话与执行轨迹 | 工单确认卡 |
+| --- | --- |
+| ![v0.2 对话](screenshots_v02/v02_chat_drawer.png) | ![v0.2 工单确认](screenshots_v02/v02_ticket_card.png) |
+
+| 知识库管理 | 评测与审计 |
+| --- | --- |
+| ![v0.2 知识库](screenshots_v02/v02_kb_manager.png) | ![v0.2 评测](screenshots_v02/v02_eval_dashboard.png) |
+
+</details>
+
+
 ## 快速开始
 
 ```bash
