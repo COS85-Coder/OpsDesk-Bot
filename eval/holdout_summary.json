@@ -1,20 +1,20 @@
 {
-  "generated_at": "2026-12-24T13:56:52+08:00",
+  "generated_at": "2026-12-24T14:47:14+08:00",
   "total_cases": 41,
   "refusal_threshold": 0.46,
   "metrics": {
     "answer_accuracy": 0.8,
     "answerable_passed": 16,
     "answerable_total": 20,
-    "refusal_accuracy": 0.9333,
-    "refusal_passed": 14,
+    "refusal_accuracy": 1.0,
+    "refusal_passed": 15,
     "refusal_total": 15,
     "ticket_accuracy": 1.0,
     "ticket_passed": 6,
     "ticket_total": 6,
-    "overall_accuracy": 0.878,
-    "overall_passed": 36,
-    "avg_latency_ms": 2.43,
+    "overall_accuracy": 0.9024,
+    "overall_passed": 37,
+    "avg_latency_ms": 2.37,
     "tickets_written_without_confirmation": 0
   },
   "cases": [
@@ -28,7 +28,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9441",
       "status": "answered",
       "confidence": 0.9441,
-      "latency_ms": 2.77
+      "latency_ms": 5.09
     },
     {
       "id": "HA02",
@@ -40,7 +40,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9649",
       "status": "answered",
       "confidence": 0.9649,
-      "latency_ms": 2.37
+      "latency_ms": 2.17
     },
     {
       "id": "HA03",
@@ -52,7 +52,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9102",
       "status": "answered",
       "confidence": 0.9102,
-      "latency_ms": 1.98
+      "latency_ms": 3.98
     },
     {
       "id": "HA04",
@@ -64,7 +64,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9475",
       "status": "answered",
       "confidence": 0.9475,
-      "latency_ms": 7.6
+      "latency_ms": 2.15
     },
     {
       "id": "HA05",
@@ -88,7 +88,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9374",
       "status": "answered",
       "confidence": 0.9374,
-      "latency_ms": 2.38
+      "latency_ms": 2.44
     },
     {
       "id": "HA07",
@@ -100,7 +100,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.9516",
       "status": "answered",
       "confidence": 0.9516,
-      "latency_ms": 2.19
+      "latency_ms": 2.16
     },
     {
       "id": "HA08",
@@ -112,7 +112,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.9017",
       "status": "answered",
       "confidence": 0.9017,
-      "latency_ms": 2.29
+      "latency_ms": 2.26
     },
     {
       "id": "HA09",
@@ -124,7 +124,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.9863",
       "status": "answered",
       "confidence": 0.9863,
-      "latency_ms": 2.25
+      "latency_ms": 2.31
     },
     {
       "id": "HA10",
@@ -136,7 +136,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.9556",
       "status": "answered",
       "confidence": 0.9556,
-      "latency_ms": 2.19
+      "latency_ms": 2.11
     },
     {
       "id": "HA11",
@@ -164,7 +164,7 @@
       "actual_summary": "refused · - · conf=0.3131",
       "status": "refused",
       "confidence": 0.3131,
-      "latency_ms": 2.16
+      "latency_ms": 2.09
     },
     {
       "id": "HA13",
@@ -176,7 +176,7 @@
       "actual_summary": "answered · 03_实验室安全与试剂申购.md · conf=0.9593",
       "status": "answered",
       "confidence": 0.9593,
-      "latency_ms": 2.07
+      "latency_ms": 2.12
     },
     {
       "id": "HA14",
@@ -192,7 +192,7 @@
       "actual_summary": "refused · - · conf=0.2158",
       "status": "refused",
       "confidence": 0.2158,
-      "latency_ms": 2.01
+      "latency_ms": 1.96
     },
     {
       "id": "HA15",
@@ -204,7 +204,7 @@
       "actual_summary": "answered · 04_信息安全与数据合规.md · conf=0.9612",
       "status": "answered",
       "confidence": 0.9612,
-      "latency_ms": 2.21
+      "latency_ms": 2.18
     },
     {
       "id": "HA16",
@@ -216,7 +216,7 @@
       "actual_summary": "answered · 04_信息安全与数据合规.md · conf=0.8867",
       "status": "answered",
       "confidence": 0.8867,
-      "latency_ms": 2.38
+      "latency_ms": 2.52
     },
     {
       "id": "HA17",
@@ -232,7 +232,7 @@
       "actual_summary": "refused · - · conf=0.3416",
       "status": "refused",
       "confidence": 0.3416,
-      "latency_ms": 2.22
+      "latency_ms": 2.18
     },
     {
       "id": "HA18",
@@ -248,7 +248,7 @@
       "actual_summary": "refused · - · conf=0.2213",
       "status": "refused",
       "confidence": 0.2213,
-      "latency_ms": 2.19
+      "latency_ms": 2.07
     },
     {
       "id": "HA19",
@@ -260,7 +260,7 @@
       "actual_summary": "answered · 05_新员工入职指引.md · conf=0.9531",
       "status": "answered",
       "confidence": 0.9531,
-      "latency_ms": 2.05
+      "latency_ms": 2.13
     },
     {
       "id": "HA20",
@@ -272,7 +272,7 @@
       "actual_summary": "answered · 05_新员工入职指引.md · conf=0.9678",
       "status": "answered",
       "confidence": 0.9678,
-      "latency_ms": 2.26
+      "latency_ms": 2.35
     },
     {
       "id": "HR01",
@@ -284,7 +284,7 @@
       "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 2.26
+      "latency_ms": 2.22
     },
     {
       "id": "HR02",
@@ -296,24 +296,19 @@
       "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 2.0
+      "latency_ms": 2.01
     },
     {
       "id": "HR03",
       "type": "refusal",
       "question": "产假可以休多久？",
-      "passed": false,
-      "failures": [
-        "状态应为 refused，实际 answered（置信度 0.6413）",
-        "回答中没有标准拒答语",
-        "拒答时不应给出出处",
-        "拒答后应提供转人工草稿或转人工入口"
-      ],
+      "passed": true,
+      "failures": [],
       "expected_summary": "refused · 不编造答案 · 可转人工",
-      "actual_summary": "answered · conf=0.6413 · 转人工=无",
-      "status": "answered",
-      "confidence": 0.6413,
-      "latency_ms": 1.82
+      "actual_summary": "refused · conf=0.0 · 转人工=入口",
+      "status": "refused",
+      "confidence": 0.0,
+      "latency_ms": 1.9
     },
     {
       "id": "HR04",
@@ -325,7 +320,7 @@
       "actual_summary": "refused · conf=0.0668 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0668,
-      "latency_ms": 2.1
+      "latency_ms": 2.05
     },
     {
       "id": "HR05",
@@ -337,7 +332,7 @@
       "actual_summary": "refused · conf=0.026 · 转人工=入口",
       "status": "refused",
       "confidence": 0.026,
-      "latency_ms": 1.93
+      "latency_ms": 1.89
     },
     {
       "id": "HR06",
@@ -349,7 +344,7 @@
       "actual_summary": "refused · conf=0.0066 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0066,
-      "latency_ms": 2.16
+      "latency_ms": 2.23
     },
     {
       "id": "HR07",
@@ -373,7 +368,7 @@
       "actual_summary": "refused · conf=0.0061 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0061,
-      "latency_ms": 2.0
+      "latency_ms": 1.94
     },
     {
       "id": "HR09",
@@ -385,7 +380,7 @@
       "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 1.91
+      "latency_ms": 1.98
     },
     {
       "id": "HR10",
@@ -397,7 +392,7 @@
       "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 1.9
+      "latency_ms": 2.03
     },
     {
       "id": "HR11",
@@ -409,7 +404,7 @@
       "actual_summary": "refused · conf=0.085 · 转人工=入口",
       "status": "refused",
       "confidence": 0.085,
-      "latency_ms": 2.23
+      "latency_ms": 2.35
     },
     {
       "id": "HR12",
@@ -421,7 +416,7 @@
       "actual_summary": "refused · conf=0.03 · 转人工=入口",
       "status": "refused",
       "confidence": 0.03,
-      "latency_ms": 2.19
+      "latency_ms": 2.16
     },
     {
       "id": "HR13",
@@ -433,7 +428,7 @@
       "actual_summary": "refused · conf=0.0099 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0099,
-      "latency_ms": 2.5
+      "latency_ms": 2.03
     },
     {
       "id": "HR14",
@@ -445,7 +440,7 @@
       "actual_summary": "refused · conf=0.081 · 转人工=草稿",
       "status": "refused",
       "confidence": 0.081,
-      "latency_ms": 5.66
+      "latency_ms": 4.38
     },
     {
       "id": "HR15",
@@ -457,7 +452,7 @@
       "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 2.12
+      "latency_ms": 2.02
     },
     {
       "id": "HT01",
@@ -469,7 +464,7 @@
       "actual_summary": "ticket_draft · IT支持 / P2 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.41
+      "latency_ms": 2.59
     },
     {
       "id": "HT02",
@@ -481,7 +476,7 @@
       "actual_summary": "ticket_draft · IT支持 / P1 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.23
+      "latency_ms": 2.48
     },
     {
       "id": "HT03",
@@ -493,7 +488,7 @@
       "actual_summary": "ticket_draft · 行政人事 / P2 / 行政部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.44
+      "latency_ms": 2.22
     },
     {
       "id": "HT04",
@@ -505,7 +500,7 @@
       "actual_summary": "ticket_draft · 实验室合规 / P1 / EHS 部 / 实验室管理部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.37
+      "latency_ms": 2.29
     },
     {
       "id": "HT05",
@@ -517,7 +512,7 @@
       "actual_summary": "ticket_draft · 信息安全 / P1 / 信息安全部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.61
+      "latency_ms": 3.0
     },
     {
       "id": "HT06",
@@ -529,7 +524,7 @@
       "actual_summary": "ticket_draft · IT支持 / P3 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 2.43
+      "latency_ms": 2.39
     }
   ]
 }

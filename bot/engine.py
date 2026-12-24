@@ -240,7 +240,7 @@ class OpsDeskEngine:
         self.store.add_audit(requester_id or requester, action, target, with_name(detail, requester if requester_id else ""))
 
     def _draft_ticket(
-        self, message: str, requester: str, reason: str, note: str = "", requester_id: str = ""
+        self, message: str, requester: str, reason: str, note: str = "", requester_id: str = "", session_id: str = ""
     ) -> Tuple[Dict[str, Any], bool]:
         """返回 (草稿, 是否沿用)。查重和写入在同一把锁里完成，连点两次也只会有一张。"""
         with self.store._lock:
@@ -249,9 +249,11 @@ class OpsDeskEngine:
                 self._audit(requester, requester_id, "ticket_draft_reused", existing["draft_id"],
                             {"question": message, "title": existing["title"]})
                 return existing, True
-            return self._create_draft(message, requester, reason, note, requester_id), False
+            return self._create_draft(message, requester, reason, note, requester_id, session_id), False
 
-    def _create_draft(self, message: str, requester: str, reason: str, note: str, requester_id: str) -> Dict[str, Any]:
+    def _create_draft(
+        self, message: str, requester: str, reason: str, note: str, requester_id: str, session_id: str = ""
+    ) -> Dict[str, Any]:
         fields = extract_ticket_fields(message)
         if reason == "refusal_escalation":
             fields["priority"] = "P3" if fields["priority"] != "P1" else "P1"
@@ -271,6 +273,7 @@ class OpsDeskEngine:
             requester=requester,
             requester_id=requester_id,
             reason=reason,
+            session_id=session_id or "",
         )
         self._audit(
             requester,
@@ -338,7 +341,7 @@ class OpsDeskEngine:
         if intent == "ticket":
             yield step("retrieval", "知识库检索", "办事类请求，跳过检索", time.perf_counter(), {}, "skipped")
             t0 = time.perf_counter()
-            draft, reused = self._ticket_for(ctx, previous, requester, requester_id)
+            draft, reused = self._ticket_for(ctx, previous, requester, requester_id, session_id or "")
             lead = "这件事已有一张待确认的工单草稿" if reused else "已为您生成工单草稿"
             answer = (
                 f"{lead}（{draft['category']} / {draft['priority']}，拟派给 {draft['assignee_team']}）。"
@@ -368,6 +371,8 @@ class OpsDeskEngine:
         hit = confidence >= self.threshold and bool(resp.results)
         cited = {c["chunk_id"] for c in citations} if hit else set()
         debug = {"coverage": resp.coverage, "oov_terms": oov, "threshold": self.threshold}
+        if resp.guard_reasons:
+            debug["guard_reasons"] = list(resp.guard_reasons)
         top_score = resp.results[0].score if resp.results else 0.0
         yield step(
             "retrieval", "知识库检索", f"Top-{len(resp.results)} 候选 · 置信度 {confidence:.3f} {'≥' if hit else '<'} 阈值 {self.threshold:g}",
@@ -436,7 +441,9 @@ class OpsDeskEngine:
             if pending and pending["status"] == "pending":
                 draft = pending  # 「那怎么办？」没有带来新信息，沿用上一轮的转人工草稿
             elif repeated or needs_human(message):
-                draft, _ = self._draft_ticket(question, requester, "refusal_escalation", requester_id=requester_id)
+                draft, _ = self._draft_ticket(
+                    question, requester, "refusal_escalation", requester_id=requester_id, session_id=session_id or ""
+                )
             if draft:
                 offer = f"已为您准备了一张转人工的工单草稿，确认后才会提交给 {draft['assignee_team']}。"
             else:
@@ -444,7 +451,8 @@ class OpsDeskEngine:
             answer = f"{REFUSAL_TEXT}\n\n{offer}"
             yield step(
                 "decision", "策略决策", "依据不足 · 拒答" + ("并准备转人工草稿" if draft else "，未生成草稿"), t0,
-                {"decision": "refuse", "rule": "置信度低于阈值，不猜测", "draft_id": draft["draft_id"] if draft else None, "oov_terms": oov},
+                {"decision": "refuse", "rule": "置信度低于阈值，不猜测", "draft_id": draft["draft_id"] if draft else None, "oov_terms": oov,
+                 **({"guard_reasons": list(resp.guard_reasons)} if resp.guard_reasons else {})},
             )
             audit = ("kb_refusal", None,
                      {"question": message, "confidence": confidence, "threshold": self.threshold,
@@ -465,15 +473,17 @@ class OpsDeskEngine:
         self._audit(requester, requester_id, action, target, detail)
         yield "final", self._finish(result, started, trace, ctx, session_id)
 
-    def _ticket_for(self, ctx: ContextResult, previous: Optional[Dict[str, Any]], requester: str, requester_id: str):
+    def _ticket_for(
+        self, ctx: ContextResult, previous: Optional[Dict[str, Any]], requester: str, requester_id: str, session_id: str = ""
+    ):
         """返回 (草稿, 是否沿用)。上一轮已有同一事项的待确认草稿时直接沿用，避免重复建单。"""
         if not ctx.used:
-            return self._draft_ticket(ctx.message, requester, "direct_request", requester_id=requester_id)
+            return self._draft_ticket(ctx.message, requester, "direct_request", requester_id=requester_id, session_id=session_id)
         pending = (previous or {}).get("draft")
         if pending and pending["status"] == "pending":
             self._audit(requester, requester_id, "ticket_draft_reused", pending["draft_id"], {"question": ctx.message})
             return pending, True
-        return self._draft_ticket(ctx.topic, requester, "direct_request", ctx.message, requester_id)
+        return self._draft_ticket(ctx.topic, requester, "direct_request", ctx.message, requester_id, session_id)
 
     @staticmethod
     def _timing(trace: List[Dict[str, Any]], started: float):

@@ -742,3 +742,64 @@ def test_masked_phone_rendering_in_frontend():
     out = subprocess.run(["node", "-e", src + f"\nconsole.log(JSON.stringify({json.dumps(cases)}.map(inline)))"],
                          capture_output=True, encoding="utf-8", check=True).stdout
     assert json.loads(out) == ["138****5678 和 139****1234", "<b>电话 138****5678</b>", "<b>粗</b> 与 <code>a</code>", "&lt;b&gt;"]
+
+
+
+# ---------------- v0.3.1 B1：处理人只读查看工单原对话 ----------------
+def _linked_ticket(api, message="我的笔记本电脑坏了，需要报修"):
+    sid = api("POST", "/api/sessions", json={}).json()["id"]
+    d = draft(api, message, session_id=sid)
+    t = api("POST", "/api/tickets/confirm", json={"draft_id": d["draft_id"]}).json()["ticket"]
+    assert t["session_id"] == sid
+    return sid, t
+
+
+def test_assigned_team_agent_reads_linked_session_readonly(admin, make):
+    a = make("alice")
+    sid, t = _linked_ticket(a)
+    assert t["assignee_team"] == IT
+    agent = make("itguy", "agent", IT)
+    r = agent("GET", f"/api/sessions/{sid}")
+    assert r.status_code == 200 and len(r.json()["messages"]) == 2
+    # 只读：不能发言、不能删除
+    assert agent("POST", "/api/chat", json={"message": "你好", "session_id": sid}).status_code == 404
+    assert agent("POST", "/api/chat/stream", json={"message": "你好", "session_id": sid}).status_code == 404
+    assert agent("DELETE", f"/api/sessions/{sid}?confirm=true").status_code == 404
+    assert len(a("GET", f"/api/sessions/{sid}").json()["messages"]) == 2
+    # 不出现在处理人的会话列表里
+    assert sid not in [s["id"] for s in agent("GET", "/api/sessions").json()["sessions"]]
+    chain_ok(admin)
+
+
+def test_joint_team_agents_read_linked_session(make):
+    a = make("alice")
+    sid = a("POST", "/api/sessions", json={}).json()["id"]
+    d = draft(a, session_id=sid)
+    t = a("POST", "/api/tickets/confirm", json={"draft_id": d["draft_id"], "category": "行政人事"}).json()["ticket"]
+    assert t["assignee_team"] == "人力资源部 / 行政部"
+    for who in (make("hr1", "agent", HR), make("office1", "agent", "行政部")):
+        assert who("GET", f"/api/sessions/{sid}").status_code == 200
+
+
+def test_other_team_agent_and_other_employee_cannot_read_linked_session(make):
+    a = make("alice")
+    sid, _ = _linked_ticket(a)
+    for who in (make("hr1", "agent", HR), make("bob"), make("audit1", "auditor")):
+        assert who("GET", f"/api/sessions/{sid}").status_code == 404
+
+
+def test_agent_cannot_read_session_linked_only_to_draft(make):
+    a = make("alice")
+    sid = a("POST", "/api/sessions", json={}).json()["id"]
+    draft(a, "我的笔记本电脑坏了，需要报修", session_id=sid)  # 未确认，没有正式工单
+    agent = make("itguy", "agent", IT)
+    assert agent("GET", f"/api/sessions/{sid}").status_code == 404
+
+
+def test_agent_department_change_applies_to_linked_session(admin, make):
+    a = make("alice")
+    sid, _ = _linked_ticket(a)
+    agent = make("itguy", "agent", IT)
+    assert agent("GET", f"/api/sessions/{sid}").status_code == 200
+    admin("PATCH", f"/api/users/{agent.id}", json={"department": HR})
+    assert agent("GET", f"/api/sessions/{sid}").status_code == 404

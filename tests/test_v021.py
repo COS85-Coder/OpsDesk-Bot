@@ -477,11 +477,11 @@ def test_llm_redirect_not_followed(monkeypatch, code):
 
 # ---------------- E2 / E4 前端与版本 ----------------
 def test_version_consistent(client):
-    assert client.get("/api/health").json()["version"] == "0.3.0"
+    assert client.get("/api/health").json()["version"] == "0.3.1"
     html = client.get("/").text
-    assert "v0.3.0" in html and "app.js?v=0.3.0" in html
-    assert "v0.3.0" in (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "OpsDesk-Bot v0.3.0" in (ROOT / "一键启动.bat").read_text(encoding="utf-8")
+    assert "v0.3.1" in html and "app.js?v=0.3.1" in html
+    assert "v0.3.1" in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "OpsDesk-Bot v0.3.1" in (ROOT / "一键启动.bat").read_text(encoding="utf-8")
 
 
 def test_scanned_pdf_suggests_ocr(client):

@@ -248,3 +248,13 @@ body.boot > * { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 @media (max-width: 900px) { #login { grid-template-columns: 1fr; } .lg-art { display: none; } #login-form { padding: 32px 24px; } .me { margin: 0; padding: 0; border: 0; background: none; display: flex; gap: 12px; align-items: center; } .me-a { margin: 0; } }
+
+/* v0.3.1 工单原对话（只读） */
+.conv-btn { margin-top: 6px; display: inline-flex; }
+.btn.sm { padding: 3px 9px; font-size: 12px; }
+#conv-dlg { width: 680px; }
+.conv { padding: 14px 22px 22px; max-height: calc(100vh - 140px); overflow: auto; }
+.conv-a { margin: 4px 0 18px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.02); }
+.conv-s { margin-bottom: 4px; } .conv-a .cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.conv-c { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
+.conv-d { margin-top: 6px; font-size: 12px; }

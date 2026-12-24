@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark" />
 <title>OpsDesk-Bot · 企业知识库与工单流转</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%2311141B'/%3E%3Cpath d='M7 5h12v9l-5 5H5V7z' fill='none' stroke='%2322D3EE' stroke-width='2'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/static/app.css?v=0.3.0" />
+<link rel="stylesheet" href="/static/app.css?v=0.3.1" />
 </head>
 <body class="boot">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -32,7 +32,7 @@
   <aside class="rail">
     <div class="brand">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
-      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.0</small></div>
+      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.1</small></div>
     </div>
     <div class="engine" id="engine"><i></i><span>正在连接</span></div>
     <nav aria-label="主导航">
@@ -158,6 +158,12 @@
   </form>
 </dialog>
 
+<dialog id="conv-dlg" aria-label="原对话（只读）">
+  <div class="bar"><h1>原对话</h1><span class="badge dim">只读</span><span class="mono dim" id="conv-meta"></span>
+    <div class="right"><button type="button" class="btn" id="conv-close">关闭</button></div></div>
+  <div class="conv" id="conv-body"></div>
+</dialog>
+
 <dialog id="secret-dlg">
   <form method="dialog">
     <div class="bar"><h1 id="sec-title"></h1></div>
@@ -202,7 +208,7 @@
   </div>
   <form id="login-form">
     <div class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
-      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.0</small></div></div>
+      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.3.1</small></div></div>
     <h1>登录</h1>
     <p>企业知识库与工单流转</p>
     <label>用户名<input id="lg-user" maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
@@ -227,6 +233,6 @@
     <div class="tk-f"><span>受理团队 <b data-team></b></span><button type="button" class="btn" data-cancel>取消</button><button type="button" class="btn pri" data-ok>确认提交工单</button></div>
   </div>
 </template>
-<script src="/static/app.js?v=0.3.0"></script>
+<script src="/static/app.js?v=0.3.1"></script>
 </body>
 </html>

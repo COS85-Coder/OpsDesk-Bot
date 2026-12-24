@@ -14,7 +14,7 @@ const ACTIONS = {
   ticket_cancelled: "取消草稿", ticket_status_updated: "变更状态", webhook_delivery: "工单通知", webhook_test: "测试通知",
   kb_doc_uploaded: "上传文档", kb_doc_deleted: "删除文档", settings_updated: "修改配置", session_deleted: "删除会话",
   login_success: "登录成功", login_failed: "登录失败", logout: "退出登录", password_changed: "修改密码",
-  user_created: "新建用户", user_updated: "修改用户", user_disabled: "停用用户", role_changed: "变更角色", identity_override_attempt: "冒用身份",
+  user_created: "新建用户", user_updated: "修改用户", user_disabled: "停用用户", role_changed: "变更角色", identity_override_attempt: "冒用身份", eval_run: "运行评测",
 };
 const ROLES = {
   employee: ["员工", "dim", "提问、提交工单，只能看到自己的会话和工单。"],
@@ -278,9 +278,27 @@ async function loadTickets() {
     const rows = all.filter((t) => (!s || t.status === s) && (!c || t.category === c) && (!p || t.priority === p));
     $("#tickets-meta").textContent = `${rows.length} / ${all.length}`; $("#n-tickets").textContent = all.length || "";
     $("#ticket-stats").innerHTML = Object.entries(TSTATUS).map(([k, v]) => `<div><b>${all.filter((t) => t.status === k).length}</b><span>${v[0]}</span></div>`).join("");
-    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details></td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length && (can("admin") || (ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department))) ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
+    $("#ticket-table").innerHTML = rows.length ? `<table class="t"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>受理团队</th><th>提交人</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody>${rows.map((t) => `<tr><td class="mono nw">${esc(t.id)}</td><td class="main">${esc(t.title)}<details><summary>描述</summary><pre>${esc(t.description)}</pre></details>${t.session_id ? '<button type="button" class="btn sm conv-btn" data-conv="' + esc(t.session_id) + '" data-ticket="' + esc(t.id) + '">查看原对话</button>' : ""}</td><td><span class="badge ${t.priority}">${t.priority}</span></td><td class="nw">${esc(t.assignee_team)}</td><td>${esc(t.requester)}</td><td>${tag(TSTATUS[t.status])}</td><td class="mono nw dim">${time(t.created_at)}</td><td class="act">${NEXT[t.status].length && (can("admin") || (ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department))) ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="nil">${all.length ? "没有符合条件的工单" : "还没有工单。在智能工作台确认草稿后，工单会出现在这里。"}</div>`;
   } catch (e) { toast(e.message); }
 }
+
+async function openConversation(sid, tid) {
+  // 只读查看工单背后的原对话：只渲染文字，不放草稿确认、转人工等按钮，也不会切换或改动当前聊天会话
+  const body = $("#conv-body"); $("#conv-meta").textContent = tid || "";
+  body.innerHTML = '<div class="nil">正在读取…</div>'; $("#conv-dlg").showModal();
+  try {
+    const s = await api("/api/sessions/" + encodeURIComponent(sid));
+    $("#conv-meta").textContent = '${tid || ""} · ${s.title} · ${Math.floor(s.messages.length / 2)} 轮';
+    body.innerHTML = s.messages.map((m) => {
+      if (m.role === "user") return '<div class="u"><div>' + esc(m.content) + "</div></div>";
+      const p = m.payload || {}; const cites = p.citations || [];
+      return '<div class="conv-a">' + (REPLY[p.status] ? '<div class="conv-s">' + tag(REPLY[p.status]) + "</div>" : "") + '<div class="md">' + answerHtml(p.answer ?? m.content, cites) + "</div>"
+        + (cites.length ? '<div class="cites">' + cites.map((c, i) => '<span class="conv-c"><span class="cite">' + (i + 1) + '</span><span class="n">' + esc(c.doc_name) + " · " + esc(c.section_title) + "</span></span>").join("") + "</div>" : "")
+        + (p.draft ? '<div class="dim conv-d">工单草稿 ' + esc(p.draft.draft_id) + (p.draft.ticket_id ? " → " + esc(p.draft.ticket_id) : "") + "</div>" : "") + "</div>";
+    }).join("") || '<div class="nil">这个会话里没有消息</div>';
+  } catch (e) { body.innerHTML = '<div class="nil">' + esc(false ? "原对话不存在，或您没有查看权限（可能已被提交人删除）。" : e.message) + "</div>"; }
+}
+$("#conv-close").onclick = () => $("#conv-dlg").close();
 
 /* ---------- 知识库 ---------- */
 async function loadKb() {
@@ -344,6 +362,7 @@ function auditSummary(l) {
   if (l.action === "identity_override_attempt") return `试图以「${esc(d.attempted)}」的身份操作，已忽略`;
   if (l.action === "role_changed") return `<span class="mono">${esc(d.username)}</span> ${ROLES[d.before.role][0]} → ${ROLES[d.after.role][0]}`;
   if (/^user_|^password_/.test(l.action)) return `<span class="mono">${esc(d.username || l.actor)}</span>` + (d.method === "admin_reset" ? " 由管理员重置" : "");
+  if (l.action === "eval_run") return '主评测 ${esc(d.main_passed)} / ${esc(d.main_total)}，保留测试 ${esc(d.holdout_passed)} / ${esc(d.holdout_total)}';
   if (l.action === "session_deleted") return esc(d.before?.title || l.target_id);
   if (l.action === "settings_updated") return `大模型${d.llm_active ? "启用" : "未启用"}，通知${d.webhook_enabled ? "启用" : "未启用"}`;
   return esc(d.title || d.question || l.target_id || "");
@@ -494,6 +513,7 @@ document.addEventListener("click", async (e) => {
   else if (d.q) send(d.q);
   else if (d.open) openSession(d.open);
   else if (d.del) { if (S.busy) return toast("请等当前回答结束"); if (!confirm("删除这个会话？已提交的工单和审计日志会保留。")) return; try { await api("/api/sessions/" + d.del + "?confirm=true", { method: "DELETE" }); if (d.del === S.id) newSession(); else loadSessions(); } catch (x) { toast(x.message); } }
+  else if (d.conv) openConversation(d.conv, d.ticket);
   else if (d.rm) { if (!confirm(`删除 ${d.rm}？删除后将不再参与检索。`)) return; try { await api("/api/kb/doc/" + encodeURIComponent(d.rm) + "?confirm=true", { method: "DELETE" }); closeDoc(); loadKb(); health(); toast("已删除"); } catch (x) { toast(x.message); } }
 });
 document.addEventListener("change", async (e) => {

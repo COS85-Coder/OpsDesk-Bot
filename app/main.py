@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from datetime import datetime
@@ -49,14 +50,45 @@ PUBLIC_API = ("/api/health", "/api/auth/login", "/api/auth/me")
 PASSWORD_CHANGE_API = ("/api/auth/change-password", "/api/auth/logout")
 
 
+LOOPBACK_HOSTS = {"", "127.0.0.1", "localhost", "::1"}
+
+
+def configured_hosts(argv: Optional[list] = None, env_host: Optional[str] = None) -> list:
+    """收集本次启动用到的监听地址：环境变量 OPSDESK_HOST，以及命令行里的 --host / -h。"""
+    argv = list(sys.argv if argv is None else argv)
+    hosts = []
+    env_host = os.environ.get("OPSDESK_HOST", "") if env_host is None else env_host
+    if env_host.strip():
+        hosts.append(env_host)
+    for i, arg in enumerate(argv):
+        if arg.startswith("--host="):
+            hosts.append(arg.split("=", 1)[1])
+        elif arg in ("--host", "-h") and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+            hosts.append(argv[i + 1])
+    return hosts
+
+
+def check_bind_guard(argv: Optional[list] = None, env_host: Optional[str] = None) -> None:
+    """未启用登录时，只允许本机访问；监听地址不是本机就拒绝启动（启动脚本之外再加一道 Python 层检查）。"""
+    if auth_provider() != "none":
+        return
+    bad = [h for h in configured_hosts(argv, env_host) if h.strip().strip("[]").lower() not in LOOPBACK_HOSTS]
+    if bad:
+        raise RuntimeError(
+            f"未启用多人登录（OPSDESK_AUTH_PROVIDER 不是 local）时，只能监听本机地址，当前为 {', '.join(bad)}。"
+            "请改回 127.0.0.1，或先设置 OPSDESK_AUTH_PROVIDER=local。"
+        )
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
+    check_bind_guard()
     if auth_enabled():  # 启动时就创建管理员并显示初始密码，不等第一次访问；配置写错也在这里直接报错
         await run_in_threadpool(get_auth)
     yield
 
 
-app = FastAPI(title="OpsDesk-Bot", version="0.3.0", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
+app = FastAPI(title="OpsDesk-Bot", version="0.3.1", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -434,14 +466,30 @@ def list_docs(user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     return {"docs": docs, "total_chunks": sum(d["chunk_count"] for d in docs)}
 
 
-def _require_session(session_id: Optional[str], user: Optional[User], *, chatting: bool = False) -> None:
-    """别人的会话和不存在的会话返回同样的 404。管理员能查看全部，但不能在别人的会话里发言。"""
+def _agent_linked_session(session_id: str, user: User) -> bool:
+    """处理人能否只读查看某个会话：该会话产生过工单，且工单由处理人所在团队受理（共同受理的团队同样适用）。"""
+    if user.role != "agent" or not session_id:
+        return False
+    store = get_engine().store
+    with store._conn() as conn:
+        teams = [r["assignee_team"] for r in conn.execute("SELECT assignee_team FROM tickets WHERE session_id = ?", (session_id,))]
+    return any(user.department in t.split(TEAM_SEP) for t in teams)
+
+
+def _require_session(
+    session_id: Optional[str], user: Optional[User], *, chatting: bool = False, allow_linked_agent: bool = False
+) -> None:
+    """别人的会话和不存在的会话返回同样的 404。管理员能查看全部，但不能在别人的会话里发言。
+
+    allow_linked_agent 只在读取会话详情时打开：受理团队的处理人可以只读查看工单背后的原对话。
+    """
     if not session_id:
         return
     try:
         owner = get_engine().sessions.get(session_id)["requester_id"]
         if user and owner != user.id and not (user.role == "admin" and (not chatting or owner == "")):
-            raise NotFound(f"会话 {session_id} 不存在")
+            if not (allow_linked_agent and not chatting and _agent_linked_session(session_id, user)):
+                raise NotFound(f"会话 {session_id} 不存在")
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -508,7 +556,7 @@ def create_session(req: Optional[SessionRequest] = None, user: Optional[User] = 
 
 @app.get("/api/sessions/{session_id}")
 def get_session(session_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
-    _require_session(session_id, user)
+    _require_session(session_id, user, allow_linked_agent=True)
     sessions = get_engine().sessions
     return {**sessions.get(session_id), "messages": sessions.messages(session_id)}
 
@@ -796,4 +844,12 @@ def run_eval(user: Optional[User] = ADMIN) -> Dict[str, Any]:
                     report_path=HOLDOUT_SUMMARY.with_name("holdout_report.md"))
     finally:
         _eval_lock.release()
-    return _eval_report()
+    report = _eval_report()
+    m = report.get("metrics") or {}
+    h = report.get("holdout") or {}
+    hm = h.get("metrics") or {}
+    _audit(user, "管理员", "eval_run", None, {
+        "main_passed": m.get("overall_passed"), "main_total": report.get("total_cases"),
+        "holdout_passed": hm.get("overall_passed"), "holdout_total": h.get("total_cases"),
+    })
+    return report

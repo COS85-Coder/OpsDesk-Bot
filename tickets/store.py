@@ -48,6 +48,7 @@ AUDIT_ACTIONS = [
     "user_disabled",
     "role_changed",
     "identity_override_attempt",
+    "eval_run",
 ]
 
 # 合法的工单状态流转
@@ -107,6 +108,25 @@ def add_requester_id(conn: sqlite3.Connection, *tables: str) -> None:
         if "requester_id" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN requester_id TEXT NOT NULL DEFAULT ''")
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_requester_id ON {table} (requester_id)")
+
+
+LEGACY_TICKET_STATUS = {"待处理": "open", "处理中": "in_progress", "已解决": "resolved", "已关闭": "closed"}
+LEGACY_DRAFT_STATUS = {"待确认": "pending", "已确认": "confirmed", "已取消": "cancelled"}
+
+
+def add_session_id(conn: sqlite3.Connection, *tables: str) -> None:
+    """v0.3.1：草稿和工单记住来自哪个会话，处理人据此只读查看原对话。旧记录留空。"""
+    for table in tables:
+        if "session_id" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_session_id ON tickets (session_id)")
+
+
+def normalize_legacy_statuses(conn: sqlite3.Connection) -> None:
+    """v0.3.1：把旧数据里的中文状态改回英文状态码；无法识别的其他值不动，由状态变更接口返回 409。"""
+    for table, mapping in (("tickets", LEGACY_TICKET_STATUS), ("ticket_drafts", LEGACY_DRAFT_STATUS)):
+        for zh, en in mapping.items():
+            conn.execute(f"UPDATE {table} SET status = ? WHERE status = ?", (en, zh))
 
 
 def with_name(detail: Dict[str, Any], display_name: str) -> Dict[str, Any]:
@@ -207,6 +227,8 @@ class TicketStore:
         with self._lock, self._conn(write=True) as conn:
             self._init_audit_chain(conn)
             add_requester_id(conn, "tickets", "ticket_drafts")
+            add_session_id(conn, "tickets", "ticket_drafts")
+            normalize_legacy_statuses(conn)
 
     @staticmethod
     def _init_audit_chain(conn: sqlite3.Connection) -> None:
@@ -295,16 +317,17 @@ class TicketStore:
         requester: str,
         reason: str = "direct_request",
         requester_id: str = "",
+        session_id: str = "",
     ) -> Dict[str, Any]:
         draft_id = "DR-" + uuid.uuid4().hex[:10]
         ts = now_iso()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO ticket_drafts (draft_id, title, category, priority, assignee_team, description,
-                   source_question, requester, requester_id, reason, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                   source_question, requester, requester_id, reason, session_id, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
                 (draft_id, title, category, priority, assignee_team, description, source_question, requester, requester_id,
-                 reason, ts, ts),
+                 reason, session_id or "", ts, ts),
             )
         return self.get_draft(draft_id)
 
@@ -382,8 +405,8 @@ class TicketStore:
             ts = now_iso()
             conn.execute(
                 """INSERT INTO tickets (id, title, category, priority, assignee_team, description, source_question,
-                   requester, requester_id, status, draft_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
+                   requester, requester_id, status, draft_id, session_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)""",
                 (
                     ticket_id,
                     fields["title"][:120],
@@ -395,6 +418,7 @@ class TicketStore:
                     draft["requester"],
                     draft["requester_id"],
                     draft_id,
+                    draft["session_id"],
                     ts,
                     ts,
                 ),
@@ -479,6 +503,8 @@ class TicketStore:
             if row is None:
                 raise NotFound(f"工单 {ticket_id} 不存在")
             old = row["status"]
+            if old not in ALLOWED_TRANSITIONS:
+                raise Conflict(f"工单状态 {old} 无法识别，请先执行数据迁移")
             if new_status == old:
                 raise Conflict(f"工单 {ticket_id} 已经是 {new_status} 状态")
             if new_status not in ALLOWED_TRANSITIONS[old]:

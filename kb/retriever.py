@@ -187,10 +187,52 @@ class RetrievalResponse:
     oov_terms: List[str]
     query_terms: List[str]
     threshold: float = REFUSAL_THRESHOLD
+    guard_reasons: List[str] = field(default_factory=list)  # v0.3.1：触发实体 / 问句类型核对而拒答的原因
 
     @property
     def should_refuse(self) -> bool:
         return self.confidence < self.threshold
+
+
+# ---------------- v0.3.1：核心实体与问句类型核对 ----------------
+# 去掉问法、虚词和通用动词后，剩下的才是「问的是什么」。只放多字词和不会拆坏实体的单字，
+# 例如不放「年」「假」「请」，否则「年假」「请假」会被拆掉。
+_ENTITY_STRIP = sorted(
+    set(_QUESTION_PHRASES)
+    | set(
+        """
+        多久 几天 多少 怎么 什么 可以 能够 需要 规定 请问 一下 哪里 谁 是否 怎么办 标准 流程 条件 时间 要求 怎么算 有哪些 如何 为什么
+        多长时间 几年 几个月 几点 怎样 咋办 多少钱 找谁 是谁 由谁 哪些 哪个 哪位 什么时候 具体 详细 一般 最长 最短 最多 最少
+        的 了 吗 呢 吧 啊 呀 嘛 在 有 和 与 或 及 就 都 也 还 把 被 对 给 让 要 是 能 会 应 该 需 请 我 你 他 她 它 这 那
+        公司 员工 申请 提交 提供 提前 超过 不超过 不能 才能 还能 必须 应该 由 本人 通过 每年 工作
+        """.split()
+    ),
+    key=len,
+    reverse=True,
+)
+_SEG_SPLIT = re.compile(r"[\s，。,.！!？?、；;：:~～…（）()《》「」【】\"'“”‘’/\\-]+")
+
+_NUM = r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万]+)"
+_QUESTION_TYPES = {
+    "duration": re.compile(r"多久|几天|几年|几个月|多长时间|多长|什么时候|几点|何时"),
+    "money": re.compile(r"多少钱|金额|额度|价格|花多少|多少元"),
+    "approver": re.compile(r"谁审批|找谁|由谁|谁来|哪些人审批|谁批准|谁审核|要谁|哪位"),
+    "procedure": re.compile(r"怎么办|流程|步骤|咋办|如何处理|怎么处理|怎么办理|怎么申请|怎么重置"),
+}
+_TYPE_NAMES = {"duration": "时长", "money": "金额", "approver": "审批人", "procedure": "流程"}
+_ANSWER_SIGNALS = {
+    "duration": re.compile(
+        _NUM + r"\s*(?:个)?\s*(?:工作日|自然日|小时|分钟|天|日|周|个月|月|年|秒)|\d{1,2}:\d{2}"
+        r"|每(?:天|日|周|月|季度|年)|当[天日]|次[日天]|立即|长期|永久"
+    ),
+    "money": re.compile(_NUM + r"\s*(?:元|万元|块|%|％)|金额|费用|免费|扣除|自理"),
+    "approver": re.compile(r"审批|审核|批准|主管|负责人|总监|经理|人力资源|部门|管理员|EHS|财务|前台|服务台"),
+    "procedure": re.compile(r"→|提交|填写|申请|拨打|报告|联系|流程|步骤|先|然后|重置|办理|携带|领取|处理|冲洗|检查"),
+}
+
+
+def question_types(query: str) -> List[str]:
+    return [k for k, rx in _QUESTION_TYPES.items() if rx.search(query)]
 
 
 def _strip_heading_number(title: str) -> str:
@@ -385,6 +427,14 @@ class KnowledgeBase:
             self.vocab_bigrams |= {t for t in tokenize(full, with_unigrams=False)}
             self.chars |= set(full.lower())
         self.heading_vocab: set = {t for h in self.heading_tf for t in h if len(t) >= 2}
+        # v0.3.1：知识库中出现过的 2–8 字片段，用于判断问题里的主题词是不是知识库里有的说法
+        self.kb_substrings: set = set()
+        for c in chunks:
+            full = (c.content + " " + c.heading_path + " " + c.doc_title).lower()
+            for run in re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+(?:[._][a-z0-9]+)*", full):
+                for a in range(len(run)):
+                    for b in range(a + 2, min(len(run), a + 8) + 1):
+                        self.kb_substrings.add(run[a:b])
         n = max(len(chunks), 1)
         self.avg_len = (sum(self.lengths) / n) if chunks else 1.0
         self.idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
@@ -446,8 +496,22 @@ class KnowledgeBase:
         results.sort(key=lambda r: r.score, reverse=True)
         top = results[:top_k]
         confidence, coverage, oov, terms = self._confidence(nq, top)
+        guards: List[str] = []
+        if top and confidence >= REFUSAL_THRESHOLD:
+            # v0.3.1 核心实体核对：问题里有知识库完全没有的主题词（如「产假」）时，不能拿相近章节（年假）作答
+            unknown = self.unknown_entities(nq)
+            if unknown:
+                guards.append("问题中的主题「" + "」「".join(unknown) + "」在知识库中没有出现")
+            # v0.3.1 问句类型核对：问时长 / 金额 / 审批人 / 流程，而命中章节没有对应线索时不作答
+            chosen = self._answer_chunks(top)
+            evidence = "\n".join(r.chunk.content + " " + r.chunk.heading_path + " " + r.chunk.doc_title for r in chosen)
+            missing = self.missing_answer_signals(nq, evidence)
+            if missing:
+                guards.append("命中章节缺少" + "、".join(_TYPE_NAMES[k] for k in missing) + "类答案的线索")
+            if guards:
+                confidence = 0.0
         return RetrievalResponse(
-            results=top, confidence=confidence, coverage=coverage, oov_terms=oov, query_terms=terms
+            results=top, confidence=confidence, coverage=coverage, oov_terms=oov, query_terms=terms, guard_reasons=guards
         )
 
     def classify_query_terms(self, query: str) -> List[Tuple[str, str]]:
@@ -555,6 +619,69 @@ class KnowledgeBase:
             oov,
             [t for t, _ in terms],
         )
+
+    # ---------- v0.3.1 核对 ----------
+    def _segment(self, seg: str) -> List[Tuple[str, bool]]:
+        """贪心最长匹配：把一段文字拆成知识库中原样出现过的片段和没出现过的单字。"""
+        out: List[Tuple[str, bool]] = []
+        i = 0
+        while i < len(seg):
+            best = ""
+            for j in range(min(len(seg), i + 8), i + 1, -1):
+                if seg[i:j] in self.kb_substrings:
+                    best = seg[i:j]
+                    break
+            if best:
+                out.append((best, True))
+                i += len(best)
+            else:
+                out.append((seg[i], False))
+                i += 1
+        return out
+
+    def entity_segments(self, nq: str) -> List[Tuple[str, List[Tuple[str, bool]]]]:
+        s = _SEG_SPLIT.sub(" ", nq)
+        for w in _ENTITY_STRIP:
+            s = s.replace(w, " ")
+        out = []
+        for seg in s.split():
+            if len(seg) < 2:
+                continue  # 单个字或单个字母不足以代表一个主题
+            out.append((seg, self._segment(seg)))
+        return out
+
+    def unknown_entities(self, nq: str) -> List[str]:
+        """整段都由知识库从未出现过的字组成的主题词，例如「产假」「陪产假」「婚假」。
+
+        只看「整段未知」：像「分类收集」（原文写的是「四类分别收集」）这种一半已知的说法属于换了措辞，不算未知主题。
+        """
+        unknown = []
+        for seg, parts in self.entity_segments(nq):
+            if any(k for _, k in parts):
+                continue
+            run = best = 0
+            for p, k in parts:
+                run = run + 1 if (not k and not p.isdigit()) else 0
+                best = max(best, run)
+            if best >= 2:  # 至少两个连续的未知字；数字会打断，例如「满3年」
+                unknown.append(seg)
+        return unknown
+
+    def missing_answer_signals(self, query: str, evidence: str) -> List[str]:
+        """问时长、金额、审批人、流程时，命中章节里应有对应的答案线索（数字+时间单位、金额、角色、动作）。"""
+        ev = evidence.lower()
+        return [k for k in question_types(query) if not _ANSWER_SIGNALS[k].search(ev)]
+
+    @staticmethod
+    def _answer_chunks(top: List[RetrievalResult]) -> List[RetrievalResult]:
+        """与引擎摘录回答时选取的章节一致：第 1 名，加上同一文档且分数接近的第 2 名。"""
+        if not top:
+            return []
+        chosen = [top[0]]
+        for r in top[1:2]:
+            if r.chunk.doc_name == top[0].chunk.doc_name and r.score >= 0.6 * top[0].score:
+                chosen.append(r)
+        return chosen
 
     # ---------- 元信息 ----------
     def list_docs(self) -> List[Dict]:
