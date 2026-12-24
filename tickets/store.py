@@ -50,6 +50,8 @@ AUDIT_ACTIONS = [
     "identity_override_attempt",
     "eval_run",
     "ticket_context_viewed",
+    "ticket_replied",
+    "ticket_reopened",
 ]
 
 # 合法的工单状态流转
@@ -131,9 +133,22 @@ def add_context_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE ticket_drafts ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
 
+def add_ticket_sla_columns(conn: sqlite3.Connection) -> None:
+    """v0.4.0：工单记录首次响应时限与首次回复时间。旧工单留空，不做回溯补算。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(tickets)")}
+    for col in ("sla_due_at", "first_reply_at"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE tickets ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+
+
 MAX_CONTEXT_MESSAGES = 20
 MAX_CONTEXT_CHARS = 8000
 CONTEXT_CANDIDATE_LIMIT = 12  # 最多 6 轮
+
+# v0.4.0：工单首次响应时限（小时）。超过后为「已超时」，只做提示，不阻断任何操作。
+SLA_HOURS = {"P1": 4, "P2": 8, "P3": 24}
+MAX_REPLY_CHARS = 2000
+FINISHED_STATUSES = ("resolved", "closed")
 
 
 def parse_ids(raw: Any) -> List[int]:
@@ -265,6 +280,17 @@ class TicketStore:
                     PRIMARY KEY (ticket_id, seq)
                 );
                 CREATE INDEX IF NOT EXISTS idx_ctx_msgs_ticket ON ticket_context_messages (ticket_id, seq);
+                CREATE TABLE IF NOT EXISTS ticket_replies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id TEXT NOT NULL,
+                    author_id TEXT NOT NULL DEFAULT '',
+                    author_name TEXT NOT NULL DEFAULT '',
+                    author_role TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL,
+                    internal INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_replies_ticket ON ticket_replies (ticket_id, id);
                 """
             )
         with self._lock, self._conn(write=True) as conn:
@@ -272,6 +298,7 @@ class TicketStore:
             add_requester_id(conn, "tickets", "ticket_drafts")
             add_session_id(conn, "tickets", "ticket_drafts")
             add_context_columns(conn)
+            add_ticket_sla_columns(conn)
             normalize_legacy_statuses(conn)
 
     @staticmethod
@@ -534,10 +561,13 @@ class TicketStore:
                 assignee = draft["assignee_team"]
             ticket_id = self._next_ticket_id(conn)
             ts = now_iso()
+            sla_due = (datetime.fromisoformat(ts) + timedelta(hours=SLA_HOURS.get(fields["priority"], 24))).isoformat(
+                timespec="seconds"
+            )
             conn.execute(
                 """INSERT INTO tickets (id, title, category, priority, assignee_team, description, source_question,
-                   requester, requester_id, status, draft_id, session_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)""",
+                   requester, requester_id, status, draft_id, session_id, created_at, updated_at, sla_due_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)""",
                 (
                     ticket_id,
                     fields["title"][:120],
@@ -552,6 +582,7 @@ class TicketStore:
                     draft["session_id"],
                     ts,
                     ts,
+                    sla_due,
                 ),
             )
             conn.execute(
@@ -626,6 +657,19 @@ class TicketStore:
         with self._conn() as conn:
             return int(conn.execute("SELECT COUNT(*) AS n FROM tickets").fetchone()["n"])
 
+    def ticket_status_counts(self) -> Dict[str, int]:
+        """按状态统计工单数，缺的状态补 0，方便直接画指标。"""
+        with self._conn() as conn:
+            rows = conn.execute("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status").fetchall()
+        out = {s: 0 for s in TICKET_STATUSES}
+        for r in rows:
+            out[r["status"]] = int(r["n"])
+        return out
+
+    def count_audit(self) -> int:
+        with self._conn() as conn:
+            return int(conn.execute("SELECT COUNT(*) AS n FROM audit_logs").fetchone()["n"])
+
     def update_status(
         self, ticket_id: str, new_status: str, actor: str, note: str = "", actor_name: str = ""
     ) -> Dict[str, Any]:
@@ -649,3 +693,119 @@ class TicketStore:
             actor, "ticket_status_updated", ticket_id, with_name({"from": old, "to": new_status, "note": note}, actor_name)
         )
         return self.get_ticket(ticket_id)
+
+    # ---------------- v0.4.0 工单回复 ----------------
+    def add_reply(
+        self,
+        ticket_id: str,
+        *,
+        author_id: str,
+        author_name: str,
+        author_role: str,
+        body: str,
+        internal: bool = False,
+    ) -> Dict[str, Any]:
+        """工单会话：提交人与受理团队在系统内沟通。
+
+        提交人在「已解决」后回复会自动把工单重开为处理中；已关闭的工单只能新建。
+        内部备注只在工单会话里可见，不改变工单状态，也不算作对提交人的首次响应。
+        """
+        text = (body or "").strip()
+        if not text:
+            raise ValueError("回复内容不能为空")
+        if len(text) > MAX_REPLY_CHARS:
+            raise ValueError(f"单条回复不能超过 {MAX_REPLY_CHARS} 字")
+        ts = now_iso()
+        reopened = False
+        with self._lock, self._conn(write=True) as conn:
+            row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                raise NotFound(f"工单 {ticket_id} 不存在")
+            ticket = dict(row)
+            if ticket["status"] == "closed":
+                raise Conflict("工单已关闭，无法继续回复；如果问题又出现，请重新提交一张工单")
+            # 单机模式没有登录账号（author_id 为空），所有回复都视为本机提交人自己
+            is_requester = not author_id or (bool(ticket["requester_id"]) and author_id == ticket["requester_id"])
+            if is_requester and ticket["status"] == "resolved":
+                # 提交人反馈问题没解决：重开，不再要求受理团队先手动改状态
+                conn.execute("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?", (ts, ticket_id))
+                reopened = True
+            values = [ts]
+            sets = ["updated_at = ?"]
+            if author_role in ("agent", "admin") and not internal and not ticket["first_reply_at"]:
+                sets.append("first_reply_at = ?")
+                values.append(ts)
+            conn.execute(f"UPDATE tickets SET {', '.join(sets)} WHERE id = ?", (*values, ticket_id))
+            cur = conn.execute(
+                "INSERT INTO ticket_replies (ticket_id, author_id, author_name, author_role, body, internal, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ticket_id, author_id, author_name, author_role, text, 1 if internal else 0, ts),
+            )
+            reply_id = int(cur.lastrowid)
+        self.add_audit(
+            author_id or author_name, "ticket_replied", ticket_id,
+            with_name({"reply_id": reply_id, "role": author_role, "internal": bool(internal), "chars": len(text),
+                       "preview": text[:80]}, author_name),
+        )
+        if reopened:
+            self.add_audit(
+                author_id or author_name, "ticket_reopened", ticket_id,
+                with_name({"from": "resolved", "to": "in_progress", "reason": "提交人回复，问题未解决"}, author_name),
+            )
+        return {
+            "reply": {
+                "id": reply_id, "ticket_id": ticket_id, "author_id": author_id, "author_name": author_name,
+                "author_role": author_role, "body": text, "internal": bool(internal), "created_at": ts,
+            },
+            "ticket": self.get_ticket(ticket_id),
+            "reopened": reopened,
+        }
+
+    def list_replies(self, ticket_id: str, include_internal: bool = True) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM ticket_replies WHERE ticket_id = ?"
+        if not include_internal:
+            sql += " AND internal = 0"
+        sql += " ORDER BY id"
+        with self._conn() as conn:
+            rows = conn.execute(sql, (ticket_id,)).fetchall()
+        return [{**dict(r), "internal": bool(r["internal"])} for r in rows]
+
+    def reply_stats(self, ticket_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+        """列表页用的轻量统计：外部回复条数、内部备注条数、最后一条外部回复时间。"""
+        ids = [t for t in dict.fromkeys(ticket_ids) if t]
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._conn() as conn:
+            for i in range(0, len(ids), 400):
+                part = ids[i : i + 400]
+                marks = ",".join("?" * len(part))
+                for r in conn.execute(
+                    f"SELECT ticket_id, internal, COUNT(*) AS n, MAX(created_at) AS last_at FROM ticket_replies "
+                    f"WHERE ticket_id IN ({marks}) GROUP BY ticket_id, internal",
+                    part,
+                ):
+                    d = out.setdefault(r["ticket_id"], {"count": 0, "internal": 0, "last_at": ""})
+                    if r["internal"]:
+                        d["internal"] += int(r["n"])
+                    else:
+                        d["count"] += int(r["n"])
+                        d["last_at"] = max(d["last_at"], r["last_at"] or "")
+        return out
+
+    def list_audit_since(self, action: str, since_iso: str, limit: int = 5000) -> List[Dict[str, Any]]:
+        """按动作和时间窗读审计记录（知识缺口报告用）。只读，不写任何东西。"""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, timestamp, actor, action, target_id, detail_json FROM audit_logs "
+                "WHERE action = ? AND timestamp >= ? ORDER BY id DESC LIMIT ?",
+                (action, since_iso, max(1, min(limit, 20000))),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["detail"] = json.loads(d.pop("detail_json"))
+            except json.JSONDecodeError:
+                d["detail"] = {}
+            out.append(d)
+        return out
+
