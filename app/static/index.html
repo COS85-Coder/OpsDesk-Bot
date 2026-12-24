@@ -169,7 +169,36 @@
 
 <div id="login" hidden>
   <div class="lg-art" aria-hidden="true">
-    <svg class="lg-mark" viewBox="0 0 24 24"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
+    <div class="lg-stage">
+      <div class="lg-glow"></div>
+      <svg class="lg-mark" viewBox="0 0 120 120">
+        <defs>
+          <clipPath id="lg-frame-clip"><path d="M40 20H100V75L75 100H20V40Z"/></clipPath>
+          <linearGradient id="lg-scan-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#22d3ee" stop-opacity="0"/>
+            <stop offset="50%" stop-color="#22d3ee" stop-opacity=".28"/>
+            <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <g class="lg-orbit">
+          <circle cx="60" cy="60" r="54" class="lg-ring"/>
+          <circle cx="60" cy="60" r="50" class="lg-ring-thin"/>
+        </g>
+        <g class="lg-ticks">
+          <path d="M12 20H17M12 20V25M108 100H103M108 100V95M108 20H103M108 20V25M12 100H17M12 100V95"/>
+        </g>
+        <g class="lg-float">
+          <path class="lg-shell" d="M40 20H100V75L75 100H20V40Z"/>
+          <g clip-path="url(#lg-frame-clip)">
+            <rect class="lg-scan" x="18" y="-12" width="84" height="24" fill="url(#lg-scan-grad)"/>
+          </g>
+          <path class="lg-trace" pathLength="100" d="M40 20H100V75L75 100H20V40Z"/>
+          <path class="lg-core-echo" d="M45 45H75V70L67.5 77.5H45Z"/>
+          <path class="in lg-core" d="M45 45H75V70L67.5 77.5H45Z"/>
+        </g>
+      </svg>
+      <div class="lg-hud mono"><i></i><span>OPSDESK // CORE.03</span><em>AUTH.READY</em></div>
+    </div>
   </div>
   <form id="login-form">
     <div class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
