@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, Literal, Optional
+from typing import Any, Dict, Iterator, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -30,6 +30,7 @@ from notify.webhook import deliver
 from tickets.auth import MAX_PASSWORD, AuthService, Locked, LoginFailed, User, auth_enabled, auth_provider, session_seconds
 from tickets.settings import SettingsStore
 from tickets.store import (
+    parse_ids,
     _TZ, CATEGORIES, PRIORITIES, TEAM_SEP, TICKET_STATUSES, Conflict, NotFound, TicketStore, now_iso, with_name,
 )
 
@@ -88,7 +89,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="OpsDesk-Bot", version="0.3.1", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
+app = FastAPI(title="OpsDesk-Bot", version="0.3.2", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -277,6 +278,8 @@ class ConfirmRequest(BaseModel):
     category: Optional[str] = None
     priority: Optional[str] = None
     description: Optional[str] = Field(default=None, max_length=4000)
+    # v0.3.2：附带的原对话消息编号。不传 = 用默认（触发本轮）；[] = 不附带；[id...] = 只附带这些
+    context_message_ids: Optional[List[int]] = Field(default=None, max_length=100)
 
 
 class ConfirmByIdRequest(ConfirmRequest):
@@ -466,30 +469,19 @@ def list_docs(user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
     return {"docs": docs, "total_chunks": sum(d["chunk_count"] for d in docs)}
 
 
-def _agent_linked_session(session_id: str, user: User) -> bool:
-    """处理人能否只读查看某个会话：该会话产生过工单，且工单由处理人所在团队受理（共同受理的团队同样适用）。"""
-    if user.role != "agent" or not session_id:
-        return False
-    store = get_engine().store
-    with store._conn() as conn:
-        teams = [r["assignee_team"] for r in conn.execute("SELECT assignee_team FROM tickets WHERE session_id = ?", (session_id,))]
-    return any(user.department in t.split(TEAM_SEP) for t in teams)
-
-
 def _require_session(
-    session_id: Optional[str], user: Optional[User], *, chatting: bool = False, allow_linked_agent: bool = False
+    session_id: Optional[str], user: Optional[User], *, chatting: bool = False
 ) -> None:
     """别人的会话和不存在的会话返回同样的 404。管理员能查看全部，但不能在别人的会话里发言。
 
-    allow_linked_agent 只在读取会话详情时打开：受理团队的处理人可以只读查看工单背后的原对话。
+    v0.3.2 起处理人不能再读取别人的会话；工单相关的原对话改为读取工单自己的冻结快照。
     """
     if not session_id:
         return
     try:
         owner = get_engine().sessions.get(session_id)["requester_id"]
         if user and owner != user.id and not (user.role == "admin" and (not chatting or owner == "")):
-            if not (allow_linked_agent and not chatting and _agent_linked_session(session_id, user)):
-                raise NotFound(f"会话 {session_id} 不存在")
+            raise NotFound(f"会话 {session_id} 不存在")
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -500,10 +492,48 @@ def _identity(req: ChatRequest, user: Optional[User]) -> Dict[str, str]:
     return {"requester": req.requester or "匿名用户"}
 
 
+def _attach_draft_context(result: Dict[str, Any], session_id: Optional[str]) -> None:
+    """本轮消息写入 chat_messages 之后，为结果里的草稿记录可附带的原对话候选。
+
+    候选 = 该会话截至本轮回答的最后 12 条消息；默认只勾选触发本轮的一问一答。
+    沿用早先的草稿时保留原默认勾选，候选只在为空时补上，早先无关的对话不会被自动勾选。
+    """
+    draft = result.get("draft") if isinstance(result, dict) else None
+    if not session_id or not draft or not draft.get("draft_id") or not result.get("message_id"):
+        return
+    store = get_engine().store
+    assistant_id = int(result["message_id"])
+    with store._conn() as conn:
+        rows = conn.execute(
+            "SELECT id, role FROM chat_messages WHERE session_id = ? AND id <= ? ORDER BY id", (session_id, assistant_id)
+        ).fetchall()
+        row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft["draft_id"],)).fetchone()
+    if row is None:
+        return
+    stored = dict(row)
+    candidates = [r["id"] for r in rows][-12:]
+    trigger = [r["id"] for r in rows if r["id"] <= assistant_id][-2:]
+    trigger = [i for i in trigger if i in candidates]
+    old_candidates = parse_ids(stored.get("context_candidate_ids"))
+    old_defaults = parse_ids(stored.get("context_default_ids"))
+    new_candidates = old_candidates or candidates
+    new_defaults = old_defaults or trigger
+    if (new_candidates, new_defaults) != (old_candidates, old_defaults):
+        store.set_draft_context_candidates(draft["draft_id"], new_candidates, new_defaults)
+    stored.update(context_candidate_ids=json.dumps(new_candidates), context_default_ids=json.dumps(new_defaults))
+    draft["context_candidate_ids"] = stored["context_candidate_ids"]
+    draft["context_default_ids"] = stored["context_default_ids"]
+    draft["context_candidates"] = store.draft_context_candidates(stored)
+    if result.get("ticket_draft") is not None:
+        result["ticket_draft"] = draft
+
+
 @app.post("/api/chat")
 def chat(req: ChatRequest, user: Optional[User] = MEMBER) -> Dict[str, Any]:
     _require_session(req.session_id, user, chatting=True)
-    return get_engine().chat(req.message, session_id=req.session_id, **_identity(req, user))
+    result = get_engine().chat(req.message, session_id=req.session_id, **_identity(req, user))
+    _attach_draft_context(result, req.session_id)
+    return result
 
 
 def _sse(event: str, data: Dict[str, Any]) -> str:
@@ -521,6 +551,7 @@ def chat_stream(req: ChatRequest, user: Optional[User] = MEMBER) -> StreamingRes
             for event, data in engine.run(req.message, session_id=req.session_id, **_identity(req, user)):
                 if event == "final":
                     # 结果此时已落库并通过引用校验，再逐段发送；用户中途关闭页面也不会丢记录
+                    _attach_draft_context(data, req.session_id)
                     answer = data["answer"]
                     for i in range(0, len(answer), STREAM_CHUNK_CHARS):
                         yield _sse("delta", {"text": answer[i : i + STREAM_CHUNK_CHARS]})
@@ -556,7 +587,7 @@ def create_session(req: Optional[SessionRequest] = None, user: Optional[User] = 
 
 @app.get("/api/sessions/{session_id}")
 def get_session(session_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
-    _require_session(session_id, user, allow_linked_agent=True)
+    _require_session(session_id, user)
     sessions = get_engine().sessions
     return {**sessions.get(session_id), "messages": sessions.messages(session_id)}
 
@@ -723,6 +754,9 @@ def _confirm(draft_id: str, req: ConfirmRequest, user: Optional[User]) -> Dict[s
             user.id if user else req.actor or draft["requester"],
             {"title": req.title, "category": req.category, "priority": req.priority, "description": req.description},
             actor_name=user.display_name if user else "",
+            context_message_ids=req.context_message_ids,
+            shared_by=user.id if user else "",
+            shared_by_name=user.display_name if user else (req.actor or draft["requester"]),
         )
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -754,7 +788,11 @@ def cancel_draft(
 
 @app.get("/api/tickets/drafts")
 def list_drafts(status: Optional[str] = None, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
-    return {"drafts": get_engine().store.list_drafts(status, user.id if _own_only(user) else None)}
+    store = get_engine().store
+    drafts = store.list_drafts(status, user.id if _own_only(user) else None)
+    for d in drafts:
+        d["context_candidates"] = store.draft_context_candidates(d)
+    return {"drafts": drafts}
 
 
 @app.get("/api/tickets")
@@ -783,6 +821,35 @@ def get_ticket(ticket_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any
         return _get_ticket(ticket_id, user)
     except NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/api/tickets/{ticket_id}/context")
+def ticket_context(ticket_id: str, user: Optional[User] = ANY_ROLE) -> Dict[str, Any]:
+    """工单确认时冻结的原对话快照。只读 ticket_context 表，不回查会话，删除会话后仍然完整。"""
+    try:
+        ticket = _get_ticket(ticket_id, user)
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    if user is not None and user.role == "auditor":
+        raise HTTPException(status_code=404, detail=f"工单 {ticket_id} 不存在")
+    if (user is not None and ticket["status"] == "closed" and user.role == "agent"
+            and ticket["requester_id"] != user.id):
+        raise HTTPException(status_code=403, detail="工单已关闭，如需再次查看请让提交人补充说明")
+    store = get_engine().store
+    ctx = store.get_ticket_context(ticket_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="该工单未共享对话")
+    msgs = ctx["messages"]
+    store.add_audit(
+        user.id if user else "本机用户", "ticket_context_viewed", ticket_id,
+        with_name({"viewer_id": user.id if user else "", "shown": len(msgs), "omitted": ctx["omitted_count"]},
+                  user.display_name if user else ""),
+    )
+    return {
+        "ticket_id": ticket_id, "title": ticket["title"], "shared_at": ctx["shared_at"],
+        "total_count": ctx["total_count"], "omitted_count": ctx["omitted_count"],
+        "messages": [{"id": m["msg_id"], "role": m["role"], "content": m["content"], "created_at": m["created_at"]} for m in msgs],
+    }
 
 
 @app.patch("/api/tickets/{ticket_id}/status")

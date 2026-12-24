@@ -258,3 +258,13 @@ body.boot > * { visibility: hidden; }
 .conv-s { margin-bottom: 4px; } .conv-a .cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .conv-c { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .conv-d { margin-top: 6px; font-size: 12px; }
+
+/* v0.3.2 附带原对话 */
+.ctx { margin-top: 4px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.ctx-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; margin-bottom: 6px; }
+.ctx-h .ctx-n { margin-left: auto; }
+.ctx-l { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.ctx-i { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: start; font-size: 12.5px; cursor: pointer; }
+.ctx-r { color: var(--dim); white-space: nowrap; }
+.ctx-t { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.conv-note { color: var(--dim); font-size: 12px; }
