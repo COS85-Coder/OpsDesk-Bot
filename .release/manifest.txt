@@ -1,4 +1,0 @@
-6601b882b290b810397f99c84063bbf1ed736b8fdc084c9b7eafd5e118605c4f  .release/b00.b64  screenshots_v02/v02_chat_drawer.png
-7726acf0bed568142fcd9f93753982ce489fa76bdf0ee8b167892556469e8d56  .release/b01.b64  screenshots_v02/v02_eval_dashboard.png
-108fe840410d456d8884eddaf30eea8e0d33b92e930a5d1ce571be7aff420e4f  .release/b02.b64  screenshots_v02/v02_kb_manager.png
-e992f769421449cd6809ac63a3c425e110f5ebc13f08cf683c97ddb0f99b6a6c  .release/b03.b64  screenshots_v02/v02_ticket_card.png
