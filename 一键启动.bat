@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title OpsDesk-Bot v0.3.1
+title OpsDesk-Bot v0.3.2
 
 where python >nul 2>nul
 if %errorlevel% neq 0 (
@@ -51,7 +51,7 @@ if not "%OPSDESK_HOST%"=="127.0.0.1" if /i not "%OPSDESK_AUTH_PROVIDER%"=="local
     exit /b 1
 )
 
-echo [3/3] 正在启动 OpsDesk-Bot v0.3.1（http://127.0.0.1:8000）...
+echo [3/3] 正在启动 OpsDesk-Bot v0.3.2（http://127.0.0.1:8000）...
 echo 提示：关闭本窗口即可停止服务。
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
 ".venv\Scripts\python.exe" -m uvicorn app.main:app --host %OPSDESK_HOST% --port 8000
