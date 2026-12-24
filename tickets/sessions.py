@@ -89,7 +89,7 @@ class SessionStore:
         self.get(session_id)
         with self.base._conn() as conn:
             rows = conn.execute("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
-        return [self._row(r) for r in rows]
+        return self._rows(rows)
 
     def last_payload(self, session_id: str) -> Optional[Dict[str, Any]]:
         with self.base._conn() as conn:
@@ -97,20 +97,23 @@ class SessionStore:
                 "SELECT * FROM chat_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
-        return self._row(row)["payload"] if row else None
+        return self._rows([row])[0]["payload"] if row else None
 
-    def _row(self, r) -> Dict[str, Any]:
-        d = dict(r)
-        raw = d.pop("payload_json")
-        payload = json.loads(raw) if raw else None
-        # 草稿可能在之后被确认 / 取消，这里换成数据库中的最新状态
-        if payload and payload.get("draft"):
-            try:
-                payload["draft"] = self.base.get_draft(payload["draft"]["draft_id"])
-                payload["ticket_draft"] = payload["draft"]
-            except NotFound:
-                pass
-        if payload:
-            payload["message_id"] = d["id"]
-        d["payload"] = payload
-        return d
+    def _rows(self, rows) -> List[Dict[str, Any]]:
+        out = []
+        for r in rows:
+            d = dict(r)
+            raw = d.pop("payload_json")
+            d["payload"] = json.loads(raw) if raw else None
+            out.append(d)
+        # 草稿可能在之后被确认 / 取消，这里一次性换成数据库中的最新状态
+        payloads = [d["payload"] for d in out if d["payload"]]
+        drafts = self.base.get_drafts(p["draft"]["draft_id"] for p in payloads if p.get("draft"))
+        for d in out:
+            p = d["payload"]
+            if not p:
+                continue
+            if p.get("draft"):
+                p["draft"] = p["ticket_draft"] = drafts.get(p["draft"]["draft_id"], p["draft"])
+            p["message_id"] = d["id"]
+        return out

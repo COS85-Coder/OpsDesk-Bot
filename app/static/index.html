@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark" />
 <title>OpsDesk-Bot · 企业知识库与工单流转</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%2311141B'/%3E%3Cpath d='M7 5h12v9l-5 5H5V7z' fill='none' stroke='%2322D3EE' stroke-width='2'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/static/app.css?v=0.2.0" />
+<link rel="stylesheet" href="/static/app.css?v=0.2.1" />
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -31,7 +31,7 @@
   <aside class="rail">
     <div class="brand">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h12v11l-5 5H4V8z"/><path class="in" d="M9 9h6v5l-1.500 1.500H9z"/></svg>
-      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.2</small></div>
+      <div><b>OpsDesk<span>-Bot</span></b><small class="mono">v0.2.1</small></div>
     </div>
     <div class="engine" id="engine"><i></i><span>正在连接</span></div>
     <nav aria-label="主导航">
@@ -81,7 +81,7 @@
       <div class="bar"><h1>评测与审计</h1><span class="mono dim" id="eval-meta"></span>
         <div class="right"><button class="btn" id="run-eval"><svg><use href="#i-run"/></svg><span>重新运行评测</span></button></div></div>
       <div class="page"><div id="eval-body"></div>
-        <div class="sub"><h2>审计日志</h2><span class="dim" id="audit-meta"></span><div class="right"><select id="f-audit" aria-label="操作类型"></select></div></div>
+        <div class="sub"><h2>审计日志</h2><span class="dim" id="audit-meta"></span><span id="audit-chain" role="status"></span><div class="right"><select id="f-audit" aria-label="操作类型"></select></div></div>
         <div class="panel" id="audit-table"></div></div>
     </section>
   </main>
@@ -113,6 +113,7 @@
       <label>Webhook 地址<input id="s-url" class="mono" type="url" spellcheck="false" /></label>
       <button type="button" class="btn" id="s-test">测试 Webhook</button>
     </div>
+    <p class="set-n" id="s-storage"></p>
     <div class="set-f"><span id="s-msg" role="status"></span><button type="button" class="btn pri" id="s-save">保存</button></div>
   </form>
 </dialog>
@@ -131,6 +132,6 @@
     <div class="tk-f"><span>受理团队 <b data-team></b></span><button type="button" class="btn" data-cancel>取消</button><button type="button" class="btn pri" data-ok>确认提交工单</button></div>
   </div>
 </template>
-<script src="/static/app.js?v=0.2.0"></script>
+<script src="/static/app.js?v=0.2.1"></script>
 </body>
 </html>

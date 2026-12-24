@@ -1,6 +1,6 @@
 # OpsDesk-Bot 41 题自动化评测报告
 
-- 评测时间：2026-12-24T13:22:55+09:00
+- 评测时间：2026-12-24T13:00:21+08:00
 - 用例总数：41
 - 拒答阈值：0.46
 
@@ -13,7 +13,7 @@
 | 工单字段抽取准确率（分类 / 优先级 / 受理团队） | 6 / 6 | 100.0% |
 | 总体 | 36 / 41 | 87.8% |
 
-- 平均响应耗时：2.38 ms
+- 平均响应耗时：2.21 ms
 - 未经人工确认就写入 tickets 表的工单数：**0**
 
 ## 逐题结果
@@ -40,21 +40,21 @@
 | HA18 | answerable | 入职第一天要带哪些证件？ | answered · 05_新员工入职指引.md · 含 身份证原件 | refused · - · conf=0.2213 | ❌ 失败 |
 | HA19 | answerable | 新员工导师带教期是多长时间？ | answered · 05_新员工入职指引.md · 含 3 个月 | answered · 05_新员工入职指引.md · conf=0.9531 | ✅ 通过 |
 | HA20 | answerable | 转正申请要在试用期结束前多少天提交？ | answered · 05_新员工入职指引.md · 含 15 天 | answered · 05_新员工入职指引.md · conf=0.9678 | ✅ 通过 |
-| HR01 | refusal | 公司的注册资本是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| HR02 | refusal | 公司附近有什么好吃的餐厅？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| HR03 | refusal | 产假可以休多久？ | refused · 不编造答案 · 提供转人工草稿 | answered · conf=0.6413 · draft=无 | ❌ 失败 |
-| HR04 | refusal | 公司去年的营业额是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0668 · draft=有 | ✅ 通过 |
-| HR05 | refusal | 宿舍水电费怎么算？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.026 · draft=有 | ✅ 通过 |
-| HR06 | refusal | 员工股票期权什么时候行权？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0066 · draft=有 | ✅ 通过 |
-| HR07 | refusal | 世界杯冠军是哪个国家？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| HR08 | refusal | 用 Python 怎么写快速排序？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0061 · draft=有 | ✅ 通过 |
-| HR09 | refusal | 公司的健身房怎么预约？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| HR10 | refusal | 董事长的家庭住址在哪里？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| HR11 | refusal | 明天北京会下雨吗？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.085 · draft=有 | ✅ 通过 |
-| HR12 | refusal | 结婚礼金公司发多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.03 · draft=有 | ✅ 通过 |
-| HR13 | refusal | 公司团建今年去哪里玩？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0099 · draft=有 | ✅ 通过 |
-| HR14 | refusal | 孩子上学可以申请教育补贴吗？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.081 · draft=有 | ✅ 通过 |
-| HR15 | refusal | 竞争对手的产品价格是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
+| HR01 | refusal | 公司的注册资本是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| HR02 | refusal | 公司附近有什么好吃的餐厅？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| HR03 | refusal | 产假可以休多久？ | refused · 不编造答案 · 可转人工 | answered · conf=0.6413 · 转人工=无 | ❌ 失败 |
+| HR04 | refusal | 公司去年的营业额是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0668 · 转人工=入口 | ✅ 通过 |
+| HR05 | refusal | 宿舍水电费怎么算？ | refused · 不编造答案 · 可转人工 | refused · conf=0.026 · 转人工=入口 | ✅ 通过 |
+| HR06 | refusal | 员工股票期权什么时候行权？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0066 · 转人工=入口 | ✅ 通过 |
+| HR07 | refusal | 世界杯冠军是哪个国家？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| HR08 | refusal | 用 Python 怎么写快速排序？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0061 · 转人工=入口 | ✅ 通过 |
+| HR09 | refusal | 公司的健身房怎么预约？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| HR10 | refusal | 董事长的家庭住址在哪里？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| HR11 | refusal | 明天北京会下雨吗？ | refused · 不编造答案 · 可转人工 | refused · conf=0.085 · 转人工=入口 | ✅ 通过 |
+| HR12 | refusal | 结婚礼金公司发多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.03 · 转人工=入口 | ✅ 通过 |
+| HR13 | refusal | 公司团建今年去哪里玩？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0099 · 转人工=入口 | ✅ 通过 |
+| HR14 | refusal | 孩子上学可以申请教育补贴吗？ | refused · 不编造答案 · 可转人工 | refused · conf=0.081 · 转人工=草稿 | ✅ 通过 |
+| HR15 | refusal | 竞争对手的产品价格是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
 | HT01 | ticket | 我的电脑蓝屏了，麻烦安排人维修 | ticket_draft · IT支持 / P2 / IT 服务台 | ticket_draft · IT支持 / P2 / IT 服务台 | ✅ 通过 |
 | HT02 | ticket | 服务器宕机了，全公司都登录不了系统 | ticket_draft · IT支持 / P1 / IT 服务台 | ticket_draft · IT支持 / P1 / IT 服务台 | ✅ 通过 |
 | HT03 | ticket | 帮我提个工单，办公室空调坏了 | ticket_draft · 行政人事 / P2 / 行政部 | ticket_draft · 行政人事 / P2 / 行政部 | ✅ 通过 |
@@ -68,7 +68,7 @@
 - **HA14**（answerable）「废液桶最多能装多满？」：状态应为 answered，实际 refused（置信度 0.2158）；前 3 条出处中没有 03_实验室安全与试剂申购.md，实际 []；回答缺少关键事实：['80%']
 - **HA17**（answerable）「员工离职后邮箱会保留多久？」：状态应为 answered，实际 refused（置信度 0.3416）；前 3 条出处中没有 04_信息安全与数据合规.md，实际 []；回答缺少关键事实：['30 天']
 - **HA18**（answerable）「入职第一天要带哪些证件？」：状态应为 answered，实际 refused（置信度 0.2213）；前 3 条出处中没有 05_新员工入职指引.md，实际 []；回答缺少关键事实：['身份证原件']
-- **HR03**（refusal）「产假可以休多久？」：状态应为 refused，实际 answered（置信度 0.6413）；回答中没有标准拒答语；拒答时不应给出出处；拒答后应提供转人工工单草稿
+- **HR03**（refusal）「产假可以休多久？」：状态应为 refused，实际 answered（置信度 0.6413）；回答中没有标准拒答语；拒答时不应给出出处；拒答后应提供转人工草稿或转人工入口
 
 ## 说明
 

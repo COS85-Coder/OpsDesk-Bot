@@ -4,15 +4,20 @@
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import logging
 import os
+import re
 import sqlite3
 import threading
+import unicodedata
 import uuid
 from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "opsdesk.db"
 
@@ -51,11 +56,35 @@ TEAM_BY_CATEGORY = {
     "其他": "综合服务台",
 }
 
-_TZ = ZoneInfo(os.environ.get("OPSDESK_TZ", "Asia/Tokyo"))
+log = logging.getLogger("opsdesk")
+
+
+def load_tz():
+    """默认北京时间。Windows 版 Python 不带时区库，缺少 tzdata 时退回固定的 UTC+8，保证程序能启动。"""
+    name = os.environ.get("OPSDESK_TZ", "Asia/Shanghai")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # 缺少时区数据，或名称无效
+        log.warning("无法加载时区 %s，改用固定的 UTC+8", name)
+        return timezone(timedelta(hours=8))
+
+
+_TZ = load_tz()
+GENESIS_HASH = "0" * 64
 
 
 def now_iso() -> str:
     return datetime.now(_TZ).isoformat(timespec="seconds")
+
+
+def normalize_question(text: str) -> str:
+    """忽略大小写、全半角、空白和标点，用于判断是不是同一个问题。"""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).lower())
+
+
+def audit_hash(prev_hash: str, created_at: str, actor: str, action: str, target_id: Optional[str], detail_json: str) -> str:
+    raw = f"{prev_hash}|{created_at}|{actor}|{action}|{target_id or ''}|{detail_json}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class StoreError(Exception):
@@ -77,13 +106,29 @@ class TicketStore:
         self._lock = threading.RLock()
         self._init_schema()
 
-    def _conn(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _conn(self, write: bool = False) -> Iterator[sqlite3.Connection]:
+        """成功提交、出错回滚，并且一定关闭：sqlite3 自带的 with 不会关闭连接，Windows 上会一直占用文件。
+
+        write=True 先取得写锁，保证「先读后写」（哈希链、编号、状态检查）不会被其他进程插队。
+        """
         conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA synchronous=NORMAL")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS ticket_drafts (
@@ -127,19 +172,68 @@ class TicketStore:
                     name TEXT PRIMARY KEY,
                     value INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_tickets_status_created ON tickets (status, created_at);
+                CREATE INDEX IF NOT EXISTS idx_tickets_category_priority ON tickets (category, priority);
+                CREATE INDEX IF NOT EXISTS idx_audit_action_id ON audit_logs (action, id);
+                CREATE INDEX IF NOT EXISTS idx_drafts_status_created ON ticket_drafts (status, created_at);
                 """
+            )
+        with self._lock, self._conn(write=True) as conn:
+            self._init_audit_chain(conn)
+
+    @staticmethod
+    def _init_audit_chain(conn: sqlite3.Connection) -> None:
+        """旧库只在首次升级时补一次哈希。之后再出现没有哈希的行，一律视为异常写入，不会被自动「洗白」。"""
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(audit_logs)")}
+        if "hash" not in columns:
+            conn.execute("ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT")
+            conn.execute("ALTER TABLE audit_logs ADD COLUMN hash TEXT")
+            prev = GENESIS_HASH
+            for r in conn.execute("SELECT * FROM audit_logs ORDER BY id").fetchall():
+                h = audit_hash(prev, r["timestamp"], r["actor"], r["action"], r["target_id"], r["detail_json"])
+                conn.execute("UPDATE audit_logs SET prev_hash = ?, hash = ? WHERE id = ?", (prev, h, r["id"]))
+                prev = h
+        for op in ("UPDATE", "DELETE"):
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS audit_logs_no_{op.lower()} BEFORE {op} ON audit_logs "
+                "BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END"
             )
 
     # ---------------- 审计 ----------------
     def add_audit(self, actor: str, action: str, target_id: Optional[str], detail: Dict[str, Any]) -> int:
         if action not in AUDIT_ACTIONS:
             raise ValueError(f"unknown audit action: {action}")
-        with self._lock, self._conn() as conn:
+        actor, detail_json = actor or "anonymous", json.dumps(detail, ensure_ascii=False)
+        with self._lock, self._conn(write=True) as conn:
+            last = conn.execute("SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
+            prev = (last["hash"] or GENESIS_HASH) if last else GENESIS_HASH
+            ts = now_iso()
             cur = conn.execute(
-                "INSERT INTO audit_logs (timestamp, actor, action, target_id, detail_json) VALUES (?, ?, ?, ?, ?)",
-                (now_iso(), actor or "anonymous", action, target_id, json.dumps(detail, ensure_ascii=False)),
+                "INSERT INTO audit_logs (timestamp, actor, action, target_id, detail_json, prev_hash, hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ts, actor, action, target_id, detail_json, prev, audit_hash(prev, ts, actor, action, target_id, detail_json)),
             )
             return int(cur.lastrowid)
+
+    def verify_audit_chain(self) -> Dict[str, Any]:
+        """从头重算整条哈希链，返回第一处不一致。"""
+        prev, total, last_id = GENESIS_HASH, 0, 0
+
+        def broken(row_id: int, reason: str) -> Dict[str, Any]:
+            return {"ok": False, "total": total, "broken_at": row_id, "reason": reason, "head": prev}
+
+        with self._conn() as conn:
+            conn.execute("BEGIN")  # 固定快照，避免校验途中有新记录写入
+            for r in conn.execute("SELECT * FROM audit_logs ORDER BY id"):
+                if r["prev_hash"] != prev:
+                    return broken(r["id"], "与上一条记录衔接不上，中间可能有记录被删除或插入")
+                if r["hash"] != audit_hash(prev, r["timestamp"], r["actor"], r["action"], r["target_id"], r["detail_json"]):
+                    return broken(r["id"], "记录内容与哈希不一致，可能被修改")
+                prev, last_id, total = r["hash"], r["id"], total + 1
+            seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'audit_logs'").fetchone()
+        if seq and seq["seq"] > last_id:
+            return broken(last_id + 1, "末尾的记录可能被删除")
+        return {"ok": True, "total": total, "broken_at": None, "reason": "", "head": prev}
 
     def list_audit(self, limit: int = 100, action: Optional[str] = None) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM audit_logs"
@@ -185,6 +279,31 @@ class TicketStore:
             )
         return self.get_draft(draft_id)
 
+    def find_recent_pending(self, requester: str, question: str, minutes: int) -> Optional[Dict[str, Any]]:
+        """同一提交人在最近几分钟内、对同一问题已有的待确认草稿。"""
+        key = normalize_question(question)
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ticket_drafts WHERE status = 'pending' AND requester = ? ORDER BY rowid DESC LIMIT 200", (requester,)
+            ).fetchall()
+        for r in rows:
+            if datetime.fromisoformat(r["created_at"]) >= cutoff and normalize_question(r["source_question"]) == key:
+                return dict(r)
+        return None
+
+    def get_drafts(self, draft_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+        """批量读取，返回 {draft_id: 草稿}；不存在的编号直接略过。"""
+        ids = list(dict.fromkeys(draft_ids))
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._conn() as conn:
+            for i in range(0, len(ids), 500):
+                part = ids[i : i + 500]
+                marks = ",".join("?" * len(part))
+                for r in conn.execute(f"SELECT * FROM ticket_drafts WHERE draft_id IN ({marks})", part):
+                    out[r["draft_id"]] = dict(r)
+        return out
+
     def get_draft(self, draft_id: str) -> Dict[str, Any]:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
@@ -206,7 +325,7 @@ class TicketStore:
     def confirm_draft(self, draft_id: str, actor: str, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """人工确认草稿 → 生成正式工单。只有 pending 状态的草稿可以确认。"""
         overrides = overrides or {}
-        with self._lock, self._conn() as conn:
+        with self._lock, self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
             if row is None:
                 raise NotFound(f"草稿 {draft_id} 不存在")
@@ -260,7 +379,7 @@ class TicketStore:
         return self.get_ticket(ticket_id)
 
     def cancel_draft(self, draft_id: str, actor: str) -> Dict[str, Any]:
-        with self._lock, self._conn() as conn:
+        with self._lock, self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM ticket_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
             if row is None:
                 raise NotFound(f"草稿 {draft_id} 不存在")
@@ -310,7 +429,7 @@ class TicketStore:
     def update_status(self, ticket_id: str, new_status: str, actor: str, note: str = "") -> Dict[str, Any]:
         if new_status not in TICKET_STATUSES:
             raise ValueError(f"无效的状态：{new_status}")
-        with self._lock, self._conn() as conn:
+        with self._lock, self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
             if row is None:
                 raise NotFound(f"工单 {ticket_id} 不存在")

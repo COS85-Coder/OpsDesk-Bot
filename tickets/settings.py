@@ -1,19 +1,52 @@
-"""应用设置：可选大模型与 Webhook。密钥只存在本机 SQLite，接口永远只返回打码后的值。"""
+"""应用设置：可选大模型与 Webhook。密钥只存在本机 SQLite，接口永远只返回打码后的值。
+
+Windows 上密钥用系统自带的 DPAPI 加密后再入库；macOS / Linux 上不加密，靠文件权限 0600 限制为本人可读。
+"""
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import os
+import sys
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from bot.llm import LLMConfig
+from bot.netguard import ALLOW_LLM, ALLOW_WEBHOOK, check_url_allowed
 from notify.webhook import WEBHOOK_TYPES
+from tickets import dpapi
 from tickets.store import TicketStore, now_iso
+
+log = logging.getLogger("opsdesk")
+SECRET_FIELD = {"llm": "api_key", "webhook": "url"}
+SEAL_PREFIX = "dpapi:"
 
 DEFAULTS: Dict[str, Any] = {
     "llm": {"enabled": True, "base_url": "https://api.deepseek.com/v1", "api_key": "", "model": "deepseek-chat"},
     "webhook": {"enabled": False, "type": "feishu", "url": ""},
 }
+
+
+def seal_secret(value: str) -> str:
+    """Windows 上加密；加密组件不可用时原样返回，由 secret_storage_mode 如实标明。"""
+    if not value or sys.platform != "win32" or not dpapi.available():
+        return value
+    try:
+        return SEAL_PREFIX + base64.b64encode(dpapi.protect(value.encode("utf-8"))).decode("ascii")
+    except OSError:
+        log.warning("DPAPI 加密失败，密钥未加密保存")
+        return value
+
+
+def open_secret(value: str) -> Optional[str]:
+    """解不开（例如数据库是从另一台电脑拷来的）时返回 None。"""
+    if not value.startswith(SEAL_PREFIX):
+        return value
+    try:
+        return dpapi.unprotect(base64.b64decode(value[len(SEAL_PREFIX):])).decode("utf-8")
+    except Exception:
+        return None
 
 
 def mask_secret(value: str) -> str:
@@ -31,7 +64,7 @@ def mask_url(url: str) -> str:
     return f"{p.scheme}://{p.hostname}/***{url[-4:] if len(url) >= 24 else ''}"
 
 
-def _check_url(url: str, label: str) -> str:
+def _check_url(url: str, label: str, allow_env: str) -> str:
     url = url.strip()
     try:
         p = urlsplit(url)
@@ -41,6 +74,7 @@ def _check_url(url: str, label: str) -> str:
         ok = False
     if not ok or any(ch.isspace() for ch in url):
         raise ValueError(f"{label} 必须是有效的 http:// 或 https:// 地址")
+    check_url_allowed(url, allow_env)
     return url
 
 
@@ -60,14 +94,43 @@ class SettingsStore:
             os.chmod(base.db_path, 0o600)
         except OSError:
             pass
+        # 从 v0.2 升级：把以前明文保存的密钥补上加密
+        for key, field in SECRET_FIELD.items():
+            raw = self._raw(key)[field]
+            if raw and seal_secret(raw) != raw and not raw.startswith(SEAL_PREFIX):
+                self._put(key, self._get(key))
 
-    def _get(self, key: str) -> Dict[str, Any]:
+    def _raw(self, key: str) -> Dict[str, Any]:
         with self.base._conn() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
         return {**DEFAULTS[key], **(json.loads(row["value"]) if row else {})}
 
+    def _get(self, key: str) -> Dict[str, Any]:
+        s, field = self._raw(key), SECRET_FIELD[key]
+        return {**s, field: open_secret(s[field]) or ""}
+
+    def secret_storage(self) -> Dict[str, Any]:
+        """密钥的实际保存方式：dpapi 已加密；file_0600 未加密但仅本人可读；plaintext 未加密。"""
+        raws = [self._raw(k)[f] for k, f in SECRET_FIELD.items()]
+        if sys.platform == "win32":
+            plain = any(r and not r.startswith(SEAL_PREFIX) for r in raws)
+            mode = "dpapi" if dpapi.available() and not plain else "plaintext"
+        else:
+            try:
+                mode = "file_0600" if not os.stat(self.base.db_path).st_mode & 0o077 else "plaintext"
+            except OSError:
+                mode = "plaintext"
+        return {
+            "secret_storage_mode": mode,
+            "secret_encrypted": mode == "dpapi",
+            "secret_unreadable": any(r and open_secret(r) is None for r in raws),
+        }
+
     def _put(self, key: str, value: Dict[str, Any]) -> None:
+        field = SECRET_FIELD[key]
+        value = {**value, field: seal_secret(value[field])}
         with self.base._lock, self.base._conn() as conn:
+            conn.execute("PRAGMA secure_delete=ON")  # 覆盖旧值，不在数据库空闲页里留下明文
             conn.execute(
                 "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -92,6 +155,7 @@ class SettingsStore:
         env = LLMConfig.from_env()
         active = self.llm_config()
         return {
+            **self.secret_storage(),
             "llm": {
                 "enabled": llm["enabled"],
                 "base_url": llm["base_url"],
@@ -118,7 +182,7 @@ class SettingsStore:
             if llm.get("enabled") is not None:
                 new_llm["enabled"] = bool(llm["enabled"])
             if llm.get("base_url") is not None:
-                new_llm["base_url"] = _check_url(llm["base_url"], "接口地址").rstrip("/")
+                new_llm["base_url"] = _check_url(llm["base_url"], "接口地址", ALLOW_LLM).rstrip("/")
             if llm.get("model") is not None:
                 if not llm["model"].strip():
                     raise ValueError("模型名称不能为空")
@@ -143,7 +207,7 @@ class SettingsStore:
                     raise ValueError(f"无效的 Webhook 类型：{webhook['type']}")
                 new_hook["type"] = webhook["type"]
             if webhook.get("url") is not None:
-                new_hook["url"] = _check_url(webhook["url"], "Webhook 地址") if webhook["url"].strip() else ""
+                new_hook["url"] = _check_url(webhook["url"], "Webhook 地址", ALLOW_WEBHOOK) if webhook["url"].strip() else ""
             if new_hook["enabled"] and not new_hook["url"]:
                 raise ValueError("启用 Webhook 前请先填写地址")
         if new_llm is not None:

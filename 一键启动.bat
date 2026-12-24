@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title OpsDesk-Bot v0.2
+title OpsDesk-Bot v0.2.1
 
 where python >nul 2>nul
 if %errorlevel% neq 0 (
@@ -27,7 +27,19 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
-echo [3/3] 正在启动 OpsDesk-Bot v0.2（http://127.0.0.1:8000）...
+rem Windows 版 Python 不带时区库；从旧版本升级时 .venv 里可能还没有 tzdata，这里补装
+".venv\Scripts\python.exe" -c "import zoneinfo; zoneinfo.ZoneInfo('Asia/Shanghai')" >nul 2>nul
+if errorlevel 1 (
+    echo 正在补装时区数据 tzdata ...
+    ".venv\Scripts\python.exe" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple tzdata
+    if errorlevel 1 echo [提示] tzdata 安装失败，将使用固定的北京时间，不影响启动。
+)
+
+rem 默认禁止访问本机和内网地址。要连接本机大模型（如 Ollama）或内网 Webhook，请删掉对应行开头的 rem
+rem set OPSDESK_ALLOW_PRIVATE_LLM=1
+rem set OPSDESK_ALLOW_PRIVATE_WEBHOOK=1
+
+echo [3/3] 正在启动 OpsDesk-Bot v0.2.1（http://127.0.0.1:8000）...
 echo 提示：关闭本窗口即可停止服务。
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
 ".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000

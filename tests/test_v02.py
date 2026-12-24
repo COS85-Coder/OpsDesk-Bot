@@ -224,7 +224,8 @@ def test_followup_ticket_uses_previous_topic(engine):
 
 def test_followup_ticket_reuses_pending_draft(engine):
     sid = engine.sessions.create()["id"]
-    a = engine.chat("公司股票代码是多少？", session_id=sid)
+    engine.chat("公司股票代码是多少？", session_id=sid)
+    a = engine.chat("帮我直接提个工单吧", session_id=sid)
     b = engine.chat("帮我直接提个工单吧", session_id=sid)
     assert a["draft"]["draft_id"] == b["draft"]["draft_id"]
     assert len(engine.store.list_drafts("pending")) == 1
@@ -252,7 +253,8 @@ def test_eval_questions_identical_with_empty_session(engine):
     """带会话的首个问题，与不带会话的单轮结果必须一致。"""
     for case in json.loads((ROOT / "eval" / "eval_cases.json").read_text(encoding="utf-8")):
         a = engine.chat(case["question"])
-        b = engine.chat(case["question"], session_id=engine.sessions.create()["id"])
+        # 换一个提交人，避免第二次提问命中「沿用草稿」
+        b = engine.chat(case["question"], "另一位员工", session_id=engine.sessions.create()["id"])
         assert (a["status"], a["answer"], a["confidence"], a["citations"]) == (
             b["status"], b["answer"], b["confidence"], b["citations"])
 
@@ -414,8 +416,11 @@ def test_settings_save_and_mask(client, tmp_path):
 
     # 不传 Key 表示保留；传空字符串表示清除
     client.post("/api/settings", json={"llm": {"model": "deepseek-reasoner"}})
-    raw = sqlite3.connect(tmp_path / "api.db").execute("SELECT value FROM app_settings WHERE key='llm'").fetchone()[0]
-    assert json.loads(raw)["api_key"] == KEY and json.loads(raw)["model"] == "deepseek-reasoner"
+    conn = sqlite3.connect(tmp_path / "api.db")
+    raw = json.loads(conn.execute("SELECT value FROM app_settings WHERE key='llm'").fetchone()[0])
+    conn.close()
+    assert raw["model"] == "deepseek-reasoner"
+    assert raw["api_key"].startswith("dpapi:") if sys.platform == "win32" else raw["api_key"] == KEY
     d = client.post("/api/settings", json={"llm": {"api_key": ""}}).json()
     assert d["llm"]["api_key_set"] is False and d["llm"]["active"] is False
 
@@ -498,7 +503,9 @@ class _Recorder(BaseHTTPRequestHandler):
 
 
 @pytest.fixture()
-def server():
+def server(monkeypatch):
+    monkeypatch.setenv("OPSDESK_ALLOW_PRIVATE_LLM", "1")
+    monkeypatch.setenv("OPSDESK_ALLOW_PRIVATE_WEBHOOK", "1")
     _Recorder.requests, _Recorder.reply, _Recorder.status = [], {"code": 0}, 200
     s = HTTPServer(("127.0.0.1", 0), _Recorder)
     threading.Thread(target=s.serve_forever, daemon=True).start()

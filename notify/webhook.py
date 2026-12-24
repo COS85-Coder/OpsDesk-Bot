@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict
 
+from bot.netguard import ALLOW_WEBHOOK, BlockedURL, check_url_allowed, opener
+
 WEBHOOK_TYPES = ("feishu", "wecom", "generic")
 TIMEOUT_SECONDS = 3.0
 _PRIORITY_COLOR = {"P1": "red", "P2": "orange", "P3": "blue"}
@@ -81,20 +83,13 @@ def format_generic(ticket: Dict[str, Any]) -> Dict[str, Any]:
 FORMATTERS = {"feishu": format_feishu, "wecom": format_wecom, "generic": format_generic}
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: D102
-        return None
-
-
-_opener = urllib.request.build_opener(_NoRedirect)
-
-
 def http_post_json(url: str, payload: Dict[str, Any], timeout: float) -> tuple[int, str]:
+    check_url_allowed(url, ALLOW_WEBHOOK, resolve=True)
     req = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json; charset=utf-8"}, method="POST",
     )
-    with _opener.open(req, timeout=timeout) as resp:
+    with opener.open(req, timeout=timeout) as resp:
         return resp.status, resp.read(65536).decode("utf-8", errors="replace")
 
 
@@ -112,6 +107,8 @@ def deliver(config: Dict[str, Any], ticket: Dict[str, Any], *, force: bool = Fal
         return {**base, "webhook_status": "failed", "http_status": e.code, "reason": f"对方返回 HTTP {e.code}"}
     except TimeoutError:
         return {**base, "webhook_status": "failed", "reason": f"超过 {TIMEOUT_SECONDS:g} 秒未响应"}
+    except BlockedURL as e:
+        return {**base, "webhook_status": "failed", "reason": str(e)}
     except (urllib.error.URLError, OSError, ValueError) as e:
         cause = getattr(e, "reason", e)
         reason = "连接超时" if isinstance(cause, TimeoutError) else f"连接失败（{type(cause).__name__}）"

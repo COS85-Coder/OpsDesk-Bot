@@ -97,7 +97,7 @@ function stepHtml(s) {
       d.candidates.map((c) => `<button type="button" class="cand" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}"><span><b class="n">${esc(c.section_title)}</b>${c.cited ? '<span class="badge">已引用</span>' : ""}<span class="mono">BM25 ${c.score.toFixed(2)}</span></span><p>${esc(c.snippet.replace(/\|?\s*-{3,}\s*/g, " ").replace(/[|\s]+/g, " ").replace(/^ ?- /, ""))}</p></button>`).join("");
   } else if (s.key === "decision") {
     color = { answer: "var(--green)", refuse: "var(--rose)", ticket_draft: "var(--amber)" }[d.decision];
-    body = `<div class="kv">${esc(d.rule)}</div>`;
+    body = `<div class="kv">${esc(d.rule)}</div>` + (d.fallback_reason ? `<div class="kv">改用原文摘录：<b>${esc(d.fallback_reason)}</b></div>` : "");
   } else if (s.key === "timing") {
     color = "#4B5364";
     body = `<div class="kv mono">${d.breakdown.map((b) => esc(b.title) + " " + b.ms + " ms").join("  /  ")}</div>`;
@@ -109,7 +109,7 @@ class Reply {
   constructor() {
     this.el = document.createElement("div"); this.el.className = "a";
     this.el.innerHTML = `<div class="trace"><button type="button" aria-expanded="false">${icon("chev", "chev")}<b>思考与工具轨迹</b><span class="sum">正在处理</span><span class="mono"></span></button><div class="steps"></div></div><div class="status"></div><div class="md caret"></div><div class="extra"></div>`;
-    this.steps = []; this.text = ""; this.cites = [];
+    this.steps = []; this.live = null; this.cites = [];
     $(".trace > button", this.el).onclick = (e) => { const o = $(".trace", this.el).classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", o); };
   }
   trace(s) {
@@ -117,17 +117,22 @@ class Reply {
     if (s.key === "timing") $(".trace .mono", this.el).textContent = s.ms + " ms"; else $(".sum", this.el).textContent = s.summary;
     if (s.key === "retrieval") this.cites = (s.detail.candidates || []).filter((c) => c.cited);
   }
-  delta(t) { this.text += t; $(".md", this.el).innerHTML = answerHtml(this.text, this.cites); }
+  // 流式阶段只往同一个文本节点追加，不反复重排；完整的 Markdown 和引用按钮在 final 时渲染一次
+  delta(t) {
+    if (!this.live) { const m = $(".md", this.el); m.classList.add("live"); m.textContent = ""; this.live = m.appendChild(document.createTextNode("")); }
+    this.live.appendData(t);
+  }
   final(p) {
     this.cites = p.citations || [];
-    const m = $(".md", this.el); m.classList.remove("caret"); m.innerHTML = answerHtml(p.answer, this.cites);
+    const m = $(".md", this.el); m.classList.remove("caret", "live"); m.innerHTML = answerHtml(p.answer, this.cites); this.live = null;
     $(".status", this.el).innerHTML = REPLY[p.status] ? tag(REPLY[p.status]) : "";
     const x = $(".extra", this.el); x.innerHTML = "";
     if (this.cites.length) x.innerHTML = '<div class="cites">' + this.cites.map((c, i) => `<button type="button" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}"><span class="cite">${i + 1}</span><span class="n">${esc(c.doc_name)} · ${esc(c.section_title)}</span><span class="mono">${place(c)}</span></button>`).join("") + "</div>";
     if (p.draft) x.append(ticketCard(p.draft));
+    else if (p.escalation_message) x.innerHTML += `<button type="button" class="btn" data-q="${esc(p.escalation_message)}">${icon("ticket")}转人工</button>`;
   }
   fail(msg, retry) {
-    const m = $(".md", this.el); m.classList.remove("caret");
+    const m = $(".md", this.el); m.classList.remove("caret", "live"); this.live = null;
     m.innerHTML = `<span class="err">${esc(msg)}<button type="button" class="link">重试</button></span>`; $("button", m).onclick = retry;
     if (!this.steps.length) $(".trace", this.el).remove();
   }
@@ -274,6 +279,10 @@ function upload(file, overwrite = false) {
     let d = {}; try { d = JSON.parse(x.responseText); } catch {}
     if (x.status === 201) { bar.style.width = "100%"; row.classList.add("ok"); label.textContent = `已入库，${d.doc.section_count} 个章节`; loadKb(); health(); setTimeout(() => row.remove(), 6000); }
     else if (x.status === 409 && /已存在/.test(d.detail) && !overwrite && confirm(`${file.name} 已存在，要用新文件覆盖吗？`)) { row.remove(); upload(file, true); }
+    else if (/扫描件/.test(d.detail)) {
+      fail("没有识别到文字");
+      row.insertAdjacentHTML("beforeend", "<p>这份 PDF 很可能是扫描件或图片，里面没有可提取的文字。请先用带「文字识别（OCR）」功能的软件转换一遍，再重新上传。</p>");
+    }
     else fail(d.detail || "上传失败");
   };
   x.send(fd);
@@ -309,7 +318,16 @@ function auditSummary(l) {
   if (l.action === "settings_updated") return `大模型${d.llm_active ? "启用" : "未启用"}，通知${d.webhook_enabled ? "启用" : "未启用"}`;
   return esc(d.title || d.question || l.target_id || "");
 }
+async function loadChain() {
+  const e = $("#audit-chain");
+  try {
+    const v = await api("/api/audit/verify"); e.innerHTML = tag(v.ok ? ["审计链校验通过", "green"] : ["审计链断裂", "rose"]);
+    e.title = v.ok ? `已从头校验 ${v.total} 条记录` : `第 ${v.broken_at} 条：${v.reason}`;
+    if (!v.ok) e.insertAdjacentHTML("beforeend", ` <span class="dim">${esc(e.title)}</span>`);
+  } catch { e.innerHTML = tag(["审计链未能校验", "amber"]); }
+}
 async function loadAudit() {
+  loadChain();
   try {
     const a = $("#f-audit").value, { logs } = await api("/api/audit?limit=200" + (a ? "&action=" + a : ""));
     $("#audit-meta").textContent = logs.length >= 200 ? "最近 200 条" : `${logs.length} 条`;
@@ -319,9 +337,11 @@ async function loadAudit() {
 
 /* ---------- 设置 ---------- */
 const dlg = $("#settings"); let hookType = "feishu", clearKey = false;
+const STORAGE = { dpapi: "密钥已用 Windows 系统加密（DPAPI）保存，只有当前 Windows 用户能解开。", file_0600: "密钥保存在本机数据库，未加密，文件仅限当前系统用户读取。", plaintext: "密钥未加密保存在本机数据库，请勿在多人共用的电脑上填写。" };
 const say = (t, c = "") => { const m = $("#s-msg"); m.textContent = t; m.className = c; };
 const paintType = () => $$("#s-type button").forEach((b) => b.classList.toggle("on", b.dataset.v === hookType));
 function fillSettings(d) {
+  $("#s-storage").textContent = d.secret_unreadable ? "已保存的密钥无法解密，可能是从另一台电脑拷贝过来的，请重新填写。" : STORAGE[d.secret_storage_mode];
   $("#s-llm-on").checked = d.llm.enabled; $("#s-base").value = d.llm.base_url; $("#s-model").value = d.llm.model; $("#s-key").value = ""; $("#s-key").placeholder = d.llm.api_key_masked || (d.llm.source === "env" ? "正在使用环境变量" : "sk-");
   $("#s-clear").hidden = !d.llm.api_key_set; $("#s-hook-on").checked = d.webhook.enabled; $("#s-url").value = ""; $("#s-url").placeholder = d.webhook.url_masked || "https://"; hookType = d.webhook.type; clearKey = false; paintType();
 }

@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from bot.engine import REFUSAL_TEXT, OpsDeskEngine  # noqa: E402
 from kb.retriever import REFUSAL_THRESHOLD, KnowledgeBase  # noqa: E402
-from tickets.store import TicketStore  # noqa: E402
+from tickets.store import _TZ as TZ, TicketStore  # noqa: E402
 
 CASES_PATH = ROOT / "eval" / "eval_cases.json"
 SUMMARY_PATH = ROOT / "eval" / "eval_summary.json"
@@ -32,7 +30,6 @@ REPORT_PATH = ROOT / "eval" / "eval_report.md"
 HOLDOUT_CASES_PATH = ROOT / "eval" / "holdout_cases.json"
 HOLDOUT_SUMMARY_PATH = ROOT / "eval" / "holdout_summary.json"
 HOLDOUT_REPORT_PATH = ROOT / "eval" / "holdout_report.md"
-TZ = ZoneInfo(os.environ.get("OPSDESK_TZ", "Asia/Tokyo"))
 
 
 def _norm(s: str) -> str:
@@ -74,10 +71,11 @@ def evaluate_case(engine: OpsDeskEngine, case: dict) -> dict:
             failures.append("回答中没有标准拒答语")
         if res.get("citations"):
             failures.append("拒答时不应给出出处")
-        if not res.get("draft"):
-            failures.append("拒答后应提供转人工工单草稿")
-        expected_summary = "refused · 不编造答案 · 提供转人工草稿"
-        actual_summary = f"{res['status']} · conf={res.get('confidence')} · draft={'有' if res.get('draft') else '无'}"
+        # v0.2.1 起普通提问被拒答时不再自动建草稿，改为提供转人工入口；两者有其一即可
+        if not res.get("draft") and not res.get("escalation_message"):
+            failures.append("拒答后应提供转人工草稿或转人工入口")
+        expected_summary = "refused · 不编造答案 · 可转人工"
+        actual_summary = f"{res['status']} · conf={res.get('confidence')} · 转人工={'草稿' if res.get('draft') else '入口' if res.get('escalation_message') else '无'}"
     elif ctype == "ticket":
         if res["status"] != "ticket_draft":
             failures.append(f"状态应为 ticket_draft，实际 {res['status']}")
@@ -122,7 +120,7 @@ def run(
     report_path: Path | None = None,
 ) -> dict:
     cases = json.loads(cases_path.read_text(encoding="utf-8"))
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         store = TicketStore(Path(tmp) / "eval.db")
         engine = OpsDeskEngine(kb=KnowledgeBase(), store=store, llm_provider=lambda: None)
         results = [evaluate_case(engine, c) for c in cases]

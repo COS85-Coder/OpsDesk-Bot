@@ -138,12 +138,16 @@ def test_answer_with_accurate_citation(engine):
     assert res["latency_ms"] >= 0
 
 
-def test_refusal_offers_escalation_draft(engine, store):
+def test_refusal_offers_escalation(engine, store):
+    """v0.2.1：普通提问被拒答时只给转人工入口，用户点了才生成草稿。"""
     res = engine.chat("公司股票代码是多少？", "测试员")
     assert res["status"] == "refused"
     assert REFUSAL_TEXT in res["answer"]
     assert res["citations"] == []
-    assert res["draft"]["status"] == "pending"
+    assert res["draft"] is None and store.list_drafts() == []
+    follow = engine.chat(res["escalation_message"], "测试员")
+    assert follow["status"] == "ticket_draft" and follow["draft"]["status"] == "pending"
+    assert follow["draft"]["title"] == "[其他] 公司股票代码是多少"
     assert store.count_tickets() == 0
     actions = [a["action"] for a in store.list_audit()]
     assert "kb_refusal" in actions and "ticket_drafted" in actions
@@ -269,7 +273,9 @@ def test_api_chat_flow(client):
     a = client.post("/api/chat", json={"message": "VPN 权限有效期多久？", "requester": "赵六"}).json()
     assert a["status"] == "answered" and a["citations"] and "latency_ms" in a
     r = client.post("/api/chat", json={"message": "老板的私人手机号是多少？", "requester": "赵六"}).json()
-    assert r["status"] == "refused" and r["draft"]
+    assert r["status"] == "refused" and r["draft"] is None
+    r = client.post("/api/chat", json={"message": r["escalation_message"], "requester": "赵六"}).json()
+    assert r["draft"]
     t = client.post("/api/chat", json={"message": "实验室发现试剂泄漏，需要紧急处理", "requester": "赵六"}).json()
     assert t["status"] == "ticket_draft"
     assert t["draft"]["priority"] == "P1"

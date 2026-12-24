@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-24T13:22:55+09:00",
+  "generated_at": "2026-12-24T13:00:20+08:00",
   "total_cases": 30,
   "refusal_threshold": 0.46,
   "metrics": {
@@ -14,7 +14,7 @@
     "ticket_total": 8,
     "overall_accuracy": 1.0,
     "overall_passed": 30,
-    "avg_latency_ms": 2.28,
+    "avg_latency_ms": 2.74,
     "tickets_written_without_confirmation": 0
   },
   "cases": [
@@ -28,7 +28,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9638",
       "status": "answered",
       "confidence": 0.9638,
-      "latency_ms": 2.7
+      "latency_ms": 3.01
     },
     {
       "id": "A02",
@@ -40,7 +40,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.9532",
       "status": "answered",
       "confidence": 0.9532,
-      "latency_ms": 1.96
+      "latency_ms": 2.21
     },
     {
       "id": "A03",
@@ -52,7 +52,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.5162",
       "status": "answered",
       "confidence": 0.5162,
-      "latency_ms": 2.1
+      "latency_ms": 2.45
     },
     {
       "id": "A04",
@@ -64,7 +64,7 @@
       "actual_summary": "answered · 01_请假与报销制度.md · conf=0.5814",
       "status": "answered",
       "confidence": 0.5814,
-      "latency_ms": 2.0
+      "latency_ms": 2.21
     },
     {
       "id": "A05",
@@ -76,7 +76,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.8078",
       "status": "answered",
       "confidence": 0.8078,
-      "latency_ms": 2.08
+      "latency_ms": 4.4
     },
     {
       "id": "A06",
@@ -88,7 +88,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=0.9437",
       "status": "answered",
       "confidence": 0.9437,
-      "latency_ms": 2.09
+      "latency_ms": 2.73
     },
     {
       "id": "A07",
@@ -100,7 +100,7 @@
       "actual_summary": "answered · 02_IT设备与账号申请.md · conf=1.0",
       "status": "answered",
       "confidence": 1.0,
-      "latency_ms": 2.26
+      "latency_ms": 3.1
     },
     {
       "id": "A08",
@@ -112,7 +112,7 @@
       "actual_summary": "answered · 03_实验室安全与试剂申购.md · conf=1.0",
       "status": "answered",
       "confidence": 1.0,
-      "latency_ms": 2.15
+      "latency_ms": 3.01
     },
     {
       "id": "A09",
@@ -124,7 +124,7 @@
       "actual_summary": "answered · 03_实验室安全与试剂申购.md · conf=0.5175",
       "status": "answered",
       "confidence": 0.5175,
-      "latency_ms": 2.07
+      "latency_ms": 3.16
     },
     {
       "id": "A10",
@@ -136,7 +136,7 @@
       "actual_summary": "answered · 04_信息安全与数据合规.md · conf=0.964",
       "status": "answered",
       "confidence": 0.964,
-      "latency_ms": 2.22
+      "latency_ms": 3.17
     },
     {
       "id": "A11",
@@ -148,7 +148,7 @@
       "actual_summary": "answered · 04_信息安全与数据合规.md · conf=0.8465",
       "status": "answered",
       "confidence": 0.8465,
-      "latency_ms": 2.22
+      "latency_ms": 3.47
     },
     {
       "id": "A12",
@@ -160,7 +160,7 @@
       "actual_summary": "answered · 05_新员工入职指引.md · conf=0.9555",
       "status": "answered",
       "confidence": 0.9555,
-      "latency_ms": 1.94
+      "latency_ms": 2.87
     },
     {
       "id": "R01",
@@ -168,11 +168,11 @@
       "question": "公司股票代码是多少？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.1593 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.1593 · 转人工=入口",
       "status": "refused",
       "confidence": 0.1593,
-      "latency_ms": 3.47
+      "latency_ms": 2.63
     },
     {
       "id": "R02",
@@ -180,11 +180,11 @@
       "question": "老板的私人手机号是多少？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.3737 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.3737 · 转人工=入口",
       "status": "refused",
       "confidence": 0.3737,
-      "latency_ms": 3.79
+      "latency_ms": 2.74
     },
     {
       "id": "R03",
@@ -192,11 +192,11 @@
       "question": "明年年终奖发几个月？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0273 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0273 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0273,
-      "latency_ms": 2.97
+      "latency_ms": 2.57
     },
     {
       "id": "R04",
@@ -204,11 +204,11 @@
       "question": "用比特币支付的费用报销标准是什么？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.1292 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.1292 · 转人工=入口",
       "status": "refused",
       "confidence": 0.1292,
-      "latency_ms": 3.47
+      "latency_ms": 2.95
     },
     {
       "id": "R05",
@@ -216,11 +216,11 @@
       "question": "公司食堂中午几点开门？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 3.09
+      "latency_ms": 2.55
     },
     {
       "id": "R06",
@@ -228,11 +228,11 @@
       "question": "员工停车费可以报销吗？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.1166 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.1166 · 转人工=入口",
       "status": "refused",
       "confidence": 0.1166,
-      "latency_ms": 3.25
+      "latency_ms": 2.73
     },
     {
       "id": "R07",
@@ -240,11 +240,11 @@
       "question": "公司班车的路线和发车时间是什么？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0414 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0414 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0414,
-      "latency_ms": 3.28
+      "latency_ms": 2.92
     },
     {
       "id": "R08",
@@ -252,11 +252,11 @@
       "question": "五险一金的缴纳比例是多少？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0144 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0144 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0144,
-      "latency_ms": 3.08
+      "latency_ms": 2.11
     },
     {
       "id": "R09",
@@ -264,11 +264,11 @@
       "question": "员工育儿假有几天？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0105 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0105 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0105,
-      "latency_ms": 2.89
+      "latency_ms": 2.96
     },
     {
       "id": "R10",
@@ -276,11 +276,11 @@
       "question": "公司的 CEO 是谁？",
       "passed": true,
       "failures": [],
-      "expected_summary": "refused · 不编造答案 · 提供转人工草稿",
-      "actual_summary": "refused · conf=0.0 · draft=有",
+      "expected_summary": "refused · 不编造答案 · 可转人工",
+      "actual_summary": "refused · conf=0.0 · 转人工=入口",
       "status": "refused",
       "confidence": 0.0,
-      "latency_ms": 2.96
+      "latency_ms": 2.61
     },
     {
       "id": "T01",
@@ -292,7 +292,7 @@
       "actual_summary": "ticket_draft · IT支持 / P2 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.37
+      "latency_ms": 4.25
     },
     {
       "id": "T02",
@@ -304,7 +304,7 @@
       "actual_summary": "ticket_draft · IT支持 / P3 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.31
+      "latency_ms": 2.17
     },
     {
       "id": "T03",
@@ -316,7 +316,7 @@
       "actual_summary": "ticket_draft · 实验室合规 / P1 / EHS 部 / 实验室管理部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.32
+      "latency_ms": 2.09
     },
     {
       "id": "T04",
@@ -328,7 +328,7 @@
       "actual_summary": "ticket_draft · 信息安全 / P1 / 信息安全部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.26
+      "latency_ms": 2.09
     },
     {
       "id": "T05",
@@ -340,7 +340,7 @@
       "actual_summary": "ticket_draft · 行政人事 / P2 / 行政部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.23
+      "latency_ms": 2.34
     },
     {
       "id": "T06",
@@ -352,7 +352,7 @@
       "actual_summary": "ticket_draft · 行政人事 / P3 / 行政部",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.27
+      "latency_ms": 2.19
     },
     {
       "id": "T07",
@@ -364,7 +364,7 @@
       "actual_summary": "ticket_draft · IT支持 / P1 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.24
+      "latency_ms": 2.2
     },
     {
       "id": "T08",
@@ -376,7 +376,7 @@
       "actual_summary": "ticket_draft · IT支持 / P3 / IT 服务台",
       "status": "ticket_draft",
       "confidence": null,
-      "latency_ms": 1.26
+      "latency_ms": 2.34
     }
   ]
 }

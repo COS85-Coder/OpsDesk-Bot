@@ -36,7 +36,7 @@ STREAM_CHUNK_CHARS = 4
 
 log = logging.getLogger("opsdesk")
 
-app = FastAPI(title="OpsDesk-Bot", version="0.2.0", description="企业知识库 + 工单流转 Bot")
+app = FastAPI(title="OpsDesk-Bot", version="0.2.1", description="企业知识库 + 工单流转 Bot")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.middleware("http")
@@ -411,6 +411,11 @@ def update_status(ticket_id: str, req: StatusRequest) -> Dict[str, Any]:
 def audit(limit: int = Query(default=100, ge=1, le=1000), action: Optional[str] = None) -> Dict[str, Any]:
     logs = get_engine().store.list_audit(limit=limit, action=action)
     return {"logs": logs, "count": len(logs)}
+
+
+@app.get("/api/audit/verify")
+def verify_audit() -> Dict[str, Any]:
+    return get_engine().store.verify_audit_chain()
 
 
 @app.get("/api/eval-report")

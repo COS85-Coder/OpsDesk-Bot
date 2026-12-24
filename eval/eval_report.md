@@ -1,6 +1,6 @@
 # OpsDesk-Bot 30 题自动化评测报告
 
-- 评测时间：2026-12-24T13:22:55+09:00
+- 评测时间：2026-12-24T13:00:20+08:00
 - 用例总数：30
 - 拒答阈值：0.46
 
@@ -13,7 +13,7 @@
 | 工单字段抽取准确率（分类 / 优先级 / 受理团队） | 8 / 8 | 100.0% |
 | 总体 | 30 / 30 | 100.0% |
 
-- 平均响应耗时：2.28 ms
+- 平均响应耗时：2.74 ms
 - 未经人工确认就写入 tickets 表的工单数：**0**
 
 ## 逐题结果
@@ -32,16 +32,16 @@
 | A10 | answerable | 可以把公司内部文档上传到公共大模型网站上吗？ | answered · 04_信息安全与数据合规.md · 含 严禁 | answered · 04_信息安全与数据合规.md · conf=0.964 | ✅ 通过 |
 | A11 | answerable | 员工发现安全事件后必须在多长时间内报告？ | answered · 04_信息安全与数据合规.md · 含 1 小时内 | answered · 04_信息安全与数据合规.md · conf=0.8465 | ✅ 通过 |
 | A12 | answerable | 门禁卡丢了补办要花多少钱，多久能领到新卡？ | answered · 05_新员工入职指引.md · 含 20 元/2 个工作日 | answered · 05_新员工入职指引.md · conf=0.9555 | ✅ 通过 |
-| R01 | refusal | 公司股票代码是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.1593 · draft=有 | ✅ 通过 |
-| R02 | refusal | 老板的私人手机号是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.3737 · draft=有 | ✅ 通过 |
-| R03 | refusal | 明年年终奖发几个月？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0273 · draft=有 | ✅ 通过 |
-| R04 | refusal | 用比特币支付的费用报销标准是什么？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.1292 · draft=有 | ✅ 通过 |
-| R05 | refusal | 公司食堂中午几点开门？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
-| R06 | refusal | 员工停车费可以报销吗？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.1166 · draft=有 | ✅ 通过 |
-| R07 | refusal | 公司班车的路线和发车时间是什么？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0414 · draft=有 | ✅ 通过 |
-| R08 | refusal | 五险一金的缴纳比例是多少？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0144 · draft=有 | ✅ 通过 |
-| R09 | refusal | 员工育儿假有几天？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0105 · draft=有 | ✅ 通过 |
-| R10 | refusal | 公司的 CEO 是谁？ | refused · 不编造答案 · 提供转人工草稿 | refused · conf=0.0 · draft=有 | ✅ 通过 |
+| R01 | refusal | 公司股票代码是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.1593 · 转人工=入口 | ✅ 通过 |
+| R02 | refusal | 老板的私人手机号是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.3737 · 转人工=入口 | ✅ 通过 |
+| R03 | refusal | 明年年终奖发几个月？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0273 · 转人工=入口 | ✅ 通过 |
+| R04 | refusal | 用比特币支付的费用报销标准是什么？ | refused · 不编造答案 · 可转人工 | refused · conf=0.1292 · 转人工=入口 | ✅ 通过 |
+| R05 | refusal | 公司食堂中午几点开门？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
+| R06 | refusal | 员工停车费可以报销吗？ | refused · 不编造答案 · 可转人工 | refused · conf=0.1166 · 转人工=入口 | ✅ 通过 |
+| R07 | refusal | 公司班车的路线和发车时间是什么？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0414 · 转人工=入口 | ✅ 通过 |
+| R08 | refusal | 五险一金的缴纳比例是多少？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0144 · 转人工=入口 | ✅ 通过 |
+| R09 | refusal | 员工育儿假有几天？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0105 · 转人工=入口 | ✅ 通过 |
+| R10 | refusal | 公司的 CEO 是谁？ | refused · 不编造答案 · 可转人工 | refused · conf=0.0 · 转人工=入口 | ✅ 通过 |
 | T01 | ticket | 我的笔记本电脑坏了，需要报修 | ticket_draft · IT支持 / P2 / IT 服务台 | ticket_draft · IT支持 / P2 / IT 服务台 | ✅ 通过 |
 | T02 | ticket | 申请开通 VPN 权限 | ticket_draft · IT支持 / P3 / IT 服务台 | ticket_draft · IT支持 / P3 / IT 服务台 | ✅ 通过 |
 | T03 | ticket | 实验室发现试剂泄漏，需要紧急处理 | ticket_draft · 实验室合规 / P1 / EHS 部 / 实验室管理部 | ticket_draft · 实验室合规 / P1 / EHS 部 / 实验室管理部 | ✅ 通过 |
