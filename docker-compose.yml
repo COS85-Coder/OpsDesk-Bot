@@ -1,4 +1,4 @@
-# OpsDesk-Bot 0.4.0
+# OpsDesk-Bot 0.5.2
 #
 #   docker compose up -d          启动，浏览器打开 http://<主机>:8100
 #   docker compose logs opsdesk   首次启动的 admin 初始密码只在这里打印一次
@@ -10,7 +10,7 @@
 services:
   opsdesk:
     build: .
-    image: opsdesk-bot:0.4.0
+    image: opsdesk-bot:0.5.2
     container_name: opsdesk-bot
     restart: unless-stopped
     ports:

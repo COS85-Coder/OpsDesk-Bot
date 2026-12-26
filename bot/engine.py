@@ -13,7 +13,9 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from bot import gameops
 from bot.context import ContextResult, resolve
+from bot.profiles import profile_id
 from bot.llm import LLMConfig, call_llm, check_llm_answer, validate_llm_answer  # noqa: F401  （测试与外部从这里导入）
 from bot.netguard import BlockedURL
 from kb.retriever import KnowledgeBase, REFUSAL_THRESHOLD, RetrievalResponse
@@ -189,7 +191,9 @@ class OpsDeskEngine:
         store: Optional[TicketStore] = None,
         threshold: Optional[float] = None,
         llm_provider: Callable[[], Optional[LLMConfig]] = LLMConfig.from_env,
+        profile: Optional[str] = None,
     ):
+        self.profile = profile_id(profile)
         self.kb = kb or KnowledgeBase()
         self.store = store or TicketStore()
         self.threshold = REFUSAL_THRESHOLD if threshold is None else threshold
@@ -244,8 +248,11 @@ class OpsDeskEngine:
     ) -> Tuple[Dict[str, Any], bool]:
         """返回 (草稿, 是否沿用)。查重和写入在同一把锁里完成，连点两次也只会有一张。"""
         with self.store._lock:
-            existing = self.store.find_recent_pending(requester, message, DRAFT_REUSE_MINUTES, requester_id)
+            existing = self.store.find_recent_pending(
+                requester, message, DRAFT_REUSE_MINUTES, requester_id, session_id=session_id or ""
+            )
             if existing:
+                self._attach_meta(existing)
                 self._audit(requester, requester_id, "ticket_draft_reused", existing["draft_id"],
                             {"question": message, "title": existing["title"]})
                 return existing, True
@@ -254,7 +261,8 @@ class OpsDeskEngine:
     def _create_draft(
         self, message: str, requester: str, reason: str, note: str, requester_id: str, session_id: str = ""
     ) -> Dict[str, Any]:
-        fields = extract_ticket_fields(message)
+        game = self.profile == "game"
+        fields = gameops.extract_ticket_fields(message) if game else extract_ticket_fields(message)
         if reason == "refusal_escalation":
             fields["priority"] = "P3" if fields["priority"] != "P1" else "P1"
         desc = (
@@ -275,6 +283,10 @@ class OpsDeskEngine:
             reason=reason,
             session_id=session_id or "",
         )
+        if game:
+            meta = {"profile": "game", "game_meta": fields["game_meta"], "missing_fields": fields["missing_fields"]}
+            self.store.set_meta("draft", draft["draft_id"], meta)
+            draft.update(meta)
         self._audit(
             requester,
             requester_id,
@@ -284,6 +296,12 @@ class OpsDeskEngine:
              "priority": draft["priority"], "assignee_team": draft["assignee_team"]},
         )
         return draft
+
+    def _attach_meta(self, draft: Optional[Dict[str, Any]]) -> None:
+        if self.profile != "game" or not draft or not draft.get("draft_id"):
+            return
+        meta = self.store.get_meta("draft", draft["draft_id"]) or {"profile": "game", "game_meta": {}, "missing_fields": []}
+        draft.update(meta)
 
     # ---------------- 主流程 ----------------
     def chat(
@@ -321,22 +339,67 @@ class OpsDeskEngine:
         t0 = time.perf_counter()
         previous = self.sessions.last_payload(session_id) if session_id else None
         ctx = resolve(self.kb, message, previous)
-        intent = ctx.intent_override or classify_intent(message)
+        game = self.profile == "game"
+        intent = ctx.intent_override or (gameops.classify_intent(message) if game else classify_intent(message))
         if _SMALLTALK.fullmatch(message):
             # 寒暄不检索也不建草稿，并保留上一轮主题，之后仍可继续追问
             prev_topic = ((previous or {}).get("context") or {}).get("topic", "")
             ctx = ContextResult(message=message, topic=prev_topic, display_query=message, reason="寒暄，无需检索")
             yield step("intent", "意图识别与上下文消解", "寒暄", t0, {"intent": "smalltalk", **ctx.public()})
             yield self._timing(trace, started)
+            smalltalk = SMALLTALK_TEXT
+            if game:
+                from bot.profiles import PROFILES
+
+                smalltalk = PROFILES["game"]["smalltalk"]
             yield "final", self._finish(
-                {"status": "smalltalk", "intent": "smalltalk", "answer": SMALLTALK_TEXT, "citations": [], "draft": None,
+                {"status": "smalltalk", "intent": "smalltalk", "answer": smalltalk, "citations": [], "draft": None,
                  "confidence": None}, started, trace, ctx, session_id)
             return
         yield step(
             "intent", "意图识别与上下文消解",
-            ("办事 / 报修" if intent == "ticket" else "制度问答") + (" · 已结合上文" if ctx.used else " · 独立问题"),
+            (("提单 / 反馈" if intent == "ticket" else "规则问答") if game else ("办事 / 报修" if intent == "ticket" else "制度问答"))
+            + (" · 已结合上文" if ctx.used else " · 独立问题"),
             t0, {"intent": intent, **ctx.public()},
         )
+
+        # 1b. 游戏客服红线：未公开内容、概率质疑、逼迫承诺、客服范围外话题，先于检索直接拒答
+        red = gameops.red_line(ctx.message if not ctx.used else f"{ctx.topic} {ctx.message}") if game else None
+        if red:
+            t0 = time.perf_counter()
+            yield step("retrieval", "知识库检索", "触发游戏客服红线，跳过检索", t0, {"red_line": red}, "skipped")
+            t0 = time.perf_counter()
+            draft = None
+            if red == "promise" and re.search(r"工单|转人工|人工", message):
+                draft, _ = self._draft_ticket(message, requester, "refusal_escalation", requester_id=requester_id,
+                                              session_id=session_id or "")
+            # v0.5.1：红线拒答只给对应的红线说明，不再叠加通用拒答语；范围外与未公开内容不引导转人工，避免产生无效工单
+            escalate = red not in ("out_of_scope", "unreleased")
+            answer = gameops.RED_LINE_TEXT[red]
+            if escalate and red != "promise":  # v0.5.2：promise 的红线说明已提示可按流程起草工单，不再重复
+
+                offer = (f"已为您准备了一张转人工的工单草稿，确认后才会提交给 {draft['assignee_team']}。" if draft
+                         else "如果需要跟进具体问题，可以点击「转人工」生成工单草稿，由对应团队按规则处理。")
+                answer = f"{answer}\n\n{offer}"
+            yield step(
+                "decision", "策略决策", "游戏客服红线 · 拒答" + ("并准备转人工草稿" if draft else "，未生成草稿"), t0,
+                {"decision": "refuse", "rule": "游戏客服红线：" + red, "red_line": red,
+                 "draft_id": draft["draft_id"] if draft else None},
+            )
+            yield self._timing(trace, started)
+            detail = {"question": message, "confidence": 0.0, "threshold": self.threshold, "oov_terms": [],
+                      "draft_id": draft["draft_id"] if draft else None, "red_line": red, "profile": "game"}
+            detail["trace"] = [{"title": s["title"], "summary": s["summary"], "ms": s["ms"]} for s in trace]
+            if session_id:
+                detail["session_id"] = session_id
+            self._audit(requester, requester_id, "kb_refusal", None, detail)
+            yield "final", self._finish(
+                {"status": "refused", "intent": "kb", "answer": answer, "citations": [], "draft": draft,
+                 "confidence": 0.0, "red_line": red, "retrieval": {"red_line": red},
+                 "escalation_message": None if draft or not escalate else f"请转人工处理：{message}"[:2000],
+                 "closest_sections": []},
+                started, trace, ctx, session_id)
+            return
 
         if intent == "ticket":
             yield step("retrieval", "知识库检索", "办事类请求，跳过检索", time.perf_counter(), {}, "skipped")
@@ -360,11 +423,18 @@ class OpsDeskEngine:
 
         # 2. 知识库检索
         t0 = time.perf_counter()
-        resp = self.kb.search(ctx.retrieval_query, top_k=3)
+        query = ctx.retrieval_query
+        if game:
+            # 文档写作「B 服」，玩家常写作「B服」；统一空格，避免被实体核对误判为知识库外主题
+            query = re.sub(r"(?i)b\s*服", "B 服", query)
+            # 玩家用自己的抽卡经历提问（「抽了80次还没出」）：改用保底机制的规范说法检索
+            if gameops.is_personal_pity_query(ctx.message):
+                query = gameops.PITY_QUERY
+        resp = self.kb.search(query, top_k=3)
         confidence, oov = resp.confidence, list(resp.oov_terms)
         if ctx.novel_terms:
             # 追问里出现了知识库没有的概念：不能靠上一轮主题把置信度「抬」过阈值
-            alone = self.kb.search(ctx.message, top_k=3)
+            alone = self.kb.search(re.sub(r"(?i)b\s*服", "B 服", ctx.message) if game else ctx.message, top_k=3)
             confidence = min(confidence, alone.confidence)
             oov = list(dict.fromkeys([*oov, *ctx.novel_terms]))
         citations = self._citations(resp)
@@ -440,14 +510,15 @@ class OpsDeskEngine:
             draft = None
             if pending and pending["status"] == "pending":
                 draft = pending  # 「那怎么办？」没有带来新信息，沿用上一轮的转人工草稿
-            elif repeated or needs_human(message):
+            elif repeated or (gameops.needs_human(message) if game else needs_human(message)):
                 draft, _ = self._draft_ticket(
                     question, requester, "refusal_escalation", requester_id=requester_id, session_id=session_id or ""
                 )
             if draft:
                 offer = f"已为您准备了一张转人工的工单草稿，确认后才会提交给 {draft['assignee_team']}。"
             else:
-                offer = "如果这是工作中需要解决的问题，可以点击「转人工」生成工单草稿。"
+                offer = ("如果这是需要客服跟进的问题，可以点击「转人工」生成工单草稿。" if game
+                         else "如果这是工作中需要解决的问题，可以点击「转人工」生成工单草稿。")
             answer = f"{REFUSAL_TEXT}\n\n{offer}"
             yield step(
                 "decision", "策略决策", "依据不足 · 拒答" + ("并准备转人工草稿" if draft else "，未生成草稿"), t0,
@@ -482,6 +553,7 @@ class OpsDeskEngine:
         pending = (previous or {}).get("draft")
         if pending and pending["status"] == "pending":
             self._audit(requester, requester_id, "ticket_draft_reused", pending["draft_id"], {"question": ctx.message})
+            self._attach_meta(pending)
             return pending, True
         return self._draft_ticket(ctx.topic, requester, "direct_request", ctx.message, requester_id, session_id)
 

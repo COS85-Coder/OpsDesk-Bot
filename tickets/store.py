@@ -299,6 +299,15 @@ class TicketStore:
             add_session_id(conn, "tickets", "ticket_drafts")
             add_context_columns(conn)
             add_ticket_sla_columns(conn)
+            # v0.5.0：场景包附加信息（游戏 UID / 区服 / 设备 / 订单号、缺失字段）。单独一张表，不改动原有表结构。
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS ticket_meta (
+                    kind TEXT NOT NULL,
+                    ref_id TEXT NOT NULL,
+                    meta_json TEXT NOT NULL,
+                    PRIMARY KEY (kind, ref_id)
+                )"""
+            )
             normalize_legacy_statuses(conn)
 
     @staticmethod
@@ -403,9 +412,13 @@ class TicketStore:
         return self.get_draft(draft_id)
 
     def find_recent_pending(
-        self, requester: str, question: str, minutes: int, requester_id: str = ""
+        self, requester: str, question: str, minutes: int, requester_id: str = "", session_id: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
-        """同一提交人在最近几分钟内、对同一问题已有的待确认草稿。有账号时按用户 ID 判断，重名不会合并。"""
+        """同一提交人在最近几分钟内、对同一问题已有的待确认草稿。有账号时按用户 ID 判断，重名不会合并。
+
+        v0.5.1：传入 session_id 时，只沿用同一会话的草稿，或没有会话（session_id 为空）的草稿；
+        属于其他会话的草稿不跨会话沿用，避免两个会话的原对话快照混在一起。
+        """
         who, args = ("requester_id = ?", (requester_id,)) if requester_id else ("requester = ? AND requester_id = ''", (requester,))
         key = normalize_question(question)
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
@@ -415,6 +428,8 @@ class TicketStore:
             ).fetchall()
         for r in rows:
             if datetime.fromisoformat(r["created_at"]) >= cutoff and normalize_question(r["source_question"]) == key:
+                if session_id is not None and (r["session_id"] or "") not in ("", session_id):
+                    continue
                 return dict(r)
         return None
 
@@ -469,9 +484,13 @@ class TicketStore:
         """在确认工单的同一个事务里校验并冻结要共享的对话。校验失败抛 ValueError，整个事务回滚。"""
         candidates = parse_ids(draft.get("context_candidate_ids"))
         defaults = parse_ids(draft.get("context_default_ids"))
-        chosen = defaults if selected is None else list(selected)
-        ids = sorted(set(int(i) for i in chosen))
         session_id = draft.get("session_id") or ""
+        if not session_id and selected is None:
+            # v0.5.1：草稿不属于任何会话时没有可附带的原对话，默认不附带，而不是拿默认勾选去校验
+            chosen: List[int] = []
+        else:
+            chosen = defaults if selected is None else list(selected)
+        ids = sorted(set(int(i) for i in chosen))
         rows_by_id: Dict[int, sqlite3.Row] = {}
         if candidates and session_id:
             marks = ",".join("?" * len(candidates))
@@ -486,13 +505,13 @@ class TicketStore:
             allowed = set(candidates)
             for i in ids:
                 if i not in allowed:
-                    raise ValueError(f"消息 {i} 不在这张草稿可附带的原对话范围内")
+                    raise ValueError("原对话附件已失效，请取消附带对话后重试，或取消草稿重新提交")
                 if i not in rows_by_id:
-                    raise ValueError(f"消息 {i} 不属于这张草稿所在的会话")
+                    raise ValueError("原对话附件已失效，请取消附带对话后重试，或取消草稿重新提交")
             cutoff = max(r["created_at"] for r in rows_by_id.values())
             for i in ids:
                 if rows_by_id[i]["created_at"] > cutoff:
-                    raise ValueError(f"消息 {i} 产生于草稿之后，不能附带")
+                    raise ValueError("所选对话产生于这张草稿之后，不能附带，请重新勾选原对话")
             if sum(len(rows_by_id[i]["content"]) for i in ids) > MAX_CONTEXT_CHARS:
                 raise ValueError(f"附带的对话总长度不能超过 {MAX_CONTEXT_CHARS} 字")
         total = len([c for c in candidates if c in rows_by_id]) if session_id else 0
@@ -552,11 +571,18 @@ class TicketStore:
                 v = overrides.get(k)
                 if isinstance(v, str) and v.strip():
                     fields[k] = v.strip()
-            if fields["category"] not in CATEGORIES:
+            from bot.profiles import is_game, team_by_category
+
+            allowed = CATEGORIES
+            teams = TEAM_BY_CATEGORY
+            if is_game():
+                teams = team_by_category()
+                allowed = list(teams)
+            if fields["category"] not in allowed:
                 raise ValueError(f"无效的分类：{fields['category']}")
             if fields["priority"] not in PRIORITIES:
                 raise ValueError(f"无效的优先级：{fields['priority']}")
-            assignee = TEAM_BY_CATEGORY[fields["category"]]
+            assignee = teams[fields["category"]]
             if fields["category"] == draft["category"]:
                 assignee = draft["assignee_team"]
             ticket_id = self._next_ticket_id(conn)
@@ -589,6 +615,14 @@ class TicketStore:
                 "UPDATE ticket_drafts SET status = 'confirmed', ticket_id = ?, updated_at = ? WHERE draft_id = ?",
                 (ticket_id, ts, draft_id),
             )
+            meta_row = conn.execute(
+                "SELECT meta_json FROM ticket_meta WHERE kind = 'draft' AND ref_id = ?", (draft_id,)
+            ).fetchone()
+            if meta_row is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO ticket_meta (kind, ref_id, meta_json) VALUES ('ticket', ?, ?)",
+                    (ticket_id, meta_row["meta_json"]),
+                )
             self._freeze_context(conn, draft, ticket_id, context_message_ids, shared_by or draft["requester_id"],
                                  shared_by_name or draft["requester"], ts)
         self.add_audit(
@@ -809,3 +843,51 @@ class TicketStore:
             out.append(d)
         return out
 
+
+
+# ---------------- v0.5.0 场景包附加信息 ----------------
+def _set_meta(self, kind: str, ref_id: str, meta: Dict[str, Any]) -> None:
+    with self._lock, self._conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO ticket_meta (kind, ref_id, meta_json) VALUES (?, ?, ?)",
+            (kind, ref_id, json.dumps(meta, ensure_ascii=False)),
+        )
+
+
+def _get_meta(self, kind: str, ref_id: str) -> Optional[Dict[str, Any]]:
+    with self._conn() as conn:
+        row = conn.execute("SELECT meta_json FROM ticket_meta WHERE kind = ? AND ref_id = ?", (kind, ref_id)).fetchone()
+    return json.loads(row["meta_json"]) if row else None
+
+
+def _get_meta_many(self, kind: str, ref_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    ids = list(dict.fromkeys(ref_ids))
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    with self._conn() as conn:
+        rows = conn.execute(
+            f"SELECT ref_id, meta_json FROM ticket_meta WHERE kind = ? AND ref_id IN ({marks})", (kind, *ids)
+        ).fetchall()
+    return {r["ref_id"]: json.loads(r["meta_json"]) for r in rows}
+
+
+TicketStore.set_meta = _set_meta
+TicketStore.get_meta = _get_meta
+TicketStore.get_meta_many = _get_meta_many
+
+
+# ---------------- v0.5.1 草稿会话补绑 ----------------
+def _bind_draft_session(self, draft_id: str, session_id: str) -> bool:
+    """没有会话时创建的待确认草稿，后来在某个会话里被沿用：把它绑定到该会话，之后才能附带该会话的原对话。"""
+    if not session_id:
+        return False
+    with self._lock, self._conn(write=True) as conn:
+        cur = conn.execute(
+            "UPDATE ticket_drafts SET session_id = ?, updated_at = ? WHERE draft_id = ? AND session_id = '' AND status = 'pending'",
+            (session_id, now_iso(), draft_id),
+        )
+        return cur.rowcount > 0
+
+
+TicketStore.bind_draft_session = _bind_draft_session

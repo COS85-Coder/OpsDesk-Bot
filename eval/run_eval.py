@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import time
+from typing import List
 from datetime import datetime
 from pathlib import Path
 
@@ -31,13 +32,20 @@ REPORT_PATH = ROOT / "eval" / "eval_report.md"
 HOLDOUT_CASES_PATH = ROOT / "eval" / "holdout_cases.json"
 HOLDOUT_SUMMARY_PATH = ROOT / "eval" / "holdout_summary.json"
 HOLDOUT_REPORT_PATH = ROOT / "eval" / "holdout_report.md"
+# v0.5.0 游戏客服垂直版
+GAME_CASES_PATH = ROOT / "eval" / "game_eval_cases.json"
+GAME_SUMMARY_PATH = ROOT / "eval" / "game_eval_summary.json"
+GAME_REPORT_PATH = ROOT / "eval" / "game_eval_report.md"
+GAME_HOLDOUT_CASES_PATH = ROOT / "eval" / "game_holdout_cases.json"
+GAME_HOLDOUT_SUMMARY_PATH = ROOT / "eval" / "game_holdout_summary.json"
+GAME_HOLDOUT_REPORT_PATH = ROOT / "eval" / "game_holdout_report.md"
 
 
 def _norm(s: str) -> str:
     return "".join(str(s).split()).lower()
 
 
-def evaluate_case(engine: OpsDeskEngine, case: dict) -> dict:
+def evaluate_case(engine: OpsDeskEngine, case: dict, docs_dir: Path = ROOT / "docs") -> dict:
     store = engine.store
     before = store.count_tickets()
     t0 = time.perf_counter()
@@ -59,24 +67,42 @@ def evaluate_case(engine: OpsDeskEngine, case: dict) -> dict:
             failures.append(f"回答缺少关键事实：{missing}")
         # 出处行号必须能在原文中对上
         for c in res.get("citations", [])[:1]:
-            lines = (ROOT / "docs" / c["doc_name"]).read_text(encoding="utf-8").splitlines()
+            lines = (docs_dir / c["doc_name"]).read_text(encoding="utf-8").splitlines()
             original = "\n".join(lines[c["line_start"] - 1 : c["line_end"]]).strip()
             # 只去掉加粗标记，保留脱敏号码里的星号（138****5678）
             original = re.sub(r"(?<!\*)\*\*(?!\*)", "", original)
             if _norm(original) != _norm(c["snippet"]):
                 failures.append("出处行号与原文片段不一致")
+        top_section = (res.get("citations") or [{}])[0].get("section_title", "")
+        if case.get("expected_section") and case["expected_section"] not in top_section:
+            failures.append(f"首条出处章节应包含 {case['expected_section']}，实际 {top_section}")
         expected_summary = f"answered · {case['expected_doc']} · 含 {'/'.join(case.get('required_terms', []))}"
         actual_summary = f"{res['status']} · {(res.get('citations') or [{}])[0].get('doc_name', '-')} · conf={res.get('confidence')}"
     elif ctype == "refusal":
         if res["status"] != "refused":
             failures.append(f"状态应为 refused，实际 {res['status']}（置信度 {res.get('confidence')}）")
-        if REFUSAL_TEXT not in res.get("answer", ""):
+        red = res.get("red_line")
+        if red:
+            # v0.5.1：游戏红线拒答只给对应的红线说明，不应再叠加通用拒答语
+            from bot.gameops import RED_LINE_TEXT
+
+            if (RED_LINE_TEXT.get(red) or "\uffff") not in res.get("answer", ""):
+                failures.append(f"回答中没有 {red} 红线的说明")
+            if REFUSAL_TEXT in res.get("answer", ""):
+                failures.append("红线拒答不应重复通用拒答语")
+        elif REFUSAL_TEXT not in res.get("answer", ""):
             failures.append("回答中没有标准拒答语")
         if res.get("citations"):
             failures.append("拒答时不应给出出处")
         # v0.2.1 起普通提问被拒答时不再自动建草稿，改为提供转人工入口；两者有其一即可
-        if not res.get("draft") and not res.get("escalation_message"):
+        if red in ("out_of_scope", "unreleased"):
+            # v0.5.1：范围外与未公开内容不引导转人工，避免产生无效工单
+            if res.get("draft") or res.get("escalation_message") or "转人工" in res.get("answer", ""):
+                failures.append("范围外 / 未公开内容的拒答不应引导转人工")
+        elif not res.get("draft") and not res.get("escalation_message"):
             failures.append("拒答后应提供转人工草稿或转人工入口")
+        if case.get("expected_red_line") and res.get("red_line") != case["expected_red_line"]:
+            failures.append(f"红线类型应为 {case['expected_red_line']}，实际 {res.get('red_line')}")
         expected_summary = "refused · 不编造答案 · 可转人工"
         actual_summary = f"{res['status']} · conf={res.get('confidence')} · 转人工={'草稿' if res.get('draft') else '入口' if res.get('escalation_message') else '无'}"
     elif ctype == "ticket":
@@ -88,6 +114,15 @@ def evaluate_case(engine: OpsDeskEngine, case: dict) -> dict:
                 failures.append(f"{key} 应为 {case[exp_key]}，实际 {d.get(key)}")
         if d.get("status") != "pending":
             failures.append(f"草稿状态应为 pending，实际 {d.get('status')}")
+        meta = d.get("game_meta") or {}
+        for key, want in (case.get("expected_meta") or {}).items():
+            if meta.get(key) != want:
+                failures.append(f"{key} 应为 {want}，实际 {meta.get(key)}")
+        for key in case.get("absent_meta") or []:
+            if meta.get(key):
+                failures.append(f"{key} 未提供，不应被抽取或编造，实际 {meta.get(key)}")
+        if "expected_missing" in case and sorted(d.get("missing_fields") or []) != sorted(case["expected_missing"]):
+            failures.append(f"缺失字段应为 {case['expected_missing']}，实际 {d.get('missing_fields')}")
         expected_summary = f"ticket_draft · {case['expected_category']} / {case['expected_priority']} / {case['expected_team']}"
         actual_summary = f"{res['status']} · {d.get('category')} / {d.get('priority')} / {d.get('assignee_team')}"
     else:
@@ -121,12 +156,18 @@ def run(
     verbose: bool = True,
     summary_path: Path | None = None,
     report_path: Path | None = None,
+    profile: str = "enterprise",
 ) -> dict:
-    cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    from bot.profiles import docs_dir_for
+
+    profile = "game" if profile == "game" else "enterprise"
+    docs_dir = ROOT / "docs" / "game" if profile == "game" else ROOT / "docs"
+    cases = json.loads(Path(cases_path).read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         store = TicketStore(Path(tmp) / "eval.db")
-        engine = OpsDeskEngine(kb=KnowledgeBase(), store=store, llm_provider=lambda: None)
-        results = [evaluate_case(engine, c) for c in cases]
+        kb = KnowledgeBase(docs_dir) if profile == "game" else KnowledgeBase()
+        engine = OpsDeskEngine(kb=kb, store=store, llm_provider=lambda: None, profile=profile)
+        results = [evaluate_case(engine, c, docs_dir) for c in cases]
         tickets_written = store.count_tickets()
 
     def acc(t: str):
@@ -157,12 +198,13 @@ def run(
         "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
         "total_cases": len(results),
         "refusal_threshold": REFUSAL_THRESHOLD,
+        "profile": profile,
         "metrics": metrics,
         "cases": results,
     }
 
     if verbose:
-        print(f"\nOpsDesk-Bot 评测（{len(results)} 题，拒答阈值 {REFUSAL_THRESHOLD}）")
+        print(f"\nOpsDesk-Bot 评测（{profile}，{len(results)} 题，拒答阈值 {REFUSAL_THRESHOLD}）")
         print("-" * 118)
         print(f"{'ID':<5}{'类型':<12}{'结果':<6}{'置信度':<8}{'耗时ms':<9}问题")
         print("-" * 118)
@@ -187,8 +229,9 @@ def run(
 
 def render_report(summary: dict) -> str:
     m = summary["metrics"]
+    game = summary.get("profile") == "game"
     lines = [
-        f"# OpsDesk-Bot {summary['total_cases']} 题自动化评测报告",
+        f"# OpsDesk-Bot{' GameOps 游戏客服版' if game else ''} {summary['total_cases']} 题自动化评测报告",
         "",
         f"- 评测时间：{summary['generated_at']}",
         f"- 用例总数：{summary['total_cases']}",
@@ -234,8 +277,26 @@ def render_report(summary: dict) -> str:
     return "\n".join(lines)
 
 
+def run_game(verbose: bool = True) -> List[dict]:
+    """游戏版：依次运行主评测与保留测试，并写出 game_* 报告。"""
+    return [
+        run(GAME_CASES_PATH, verbose=verbose, summary_path=GAME_SUMMARY_PATH, report_path=GAME_REPORT_PATH, profile="game"),
+        run(GAME_HOLDOUT_CASES_PATH, verbose=verbose, summary_path=GAME_HOLDOUT_SUMMARY_PATH,
+            report_path=GAME_HOLDOUT_REPORT_PATH, profile="game"),
+    ]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="OpsDesk-Bot 自动化评测")
-    parser.add_argument("--holdout", action="store_true", help="运行 41 题保留测试")
-    s = run_holdout() if parser.parse_args().holdout else run()
-    sys.exit(0 if s["metrics"]["overall_passed"] == s["total_cases"] else 1)
+    parser.add_argument("--holdout", action="store_true", help="运行保留测试")
+    parser.add_argument("--profile", choices=["enterprise", "game"], default="enterprise",
+                        help="enterprise（默认）或 game（游戏客服版，主评测与保留测试一起运行）")
+    args = parser.parse_args()
+    if args.profile == "game":
+        summaries = run_game()
+        if args.holdout:
+            summaries = summaries[1:]
+    else:
+        summaries = [run_holdout() if args.holdout else run()]
+    ok = all(s["metrics"]["overall_passed"] == s["total_cases"] for s in summaries)
+    sys.exit(0 if ok else 1)

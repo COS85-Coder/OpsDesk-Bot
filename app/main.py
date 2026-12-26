@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from bot.engine import OpsDeskEngine
+from bot import profiles
 from app import metrics as metrics_mod
 from kb.gaps import build_report as build_gap_report
 from kb.ingest import MAX_UPLOAD_BYTES, IngestError, TooLarge, sanitize_filename, save_upload
@@ -92,7 +93,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="OpsDesk-Bot", version="0.4.0", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
+app = FastAPI(title="OpsDesk-Bot", version="0.5.2", description="企业知识库 + 工单流转 Bot", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # 结构化日志：OPSDESK_LOG_JSON=1 时每条请求输出一行 JSON，方便被 Loki / ELK 直接采集
@@ -246,12 +247,26 @@ def get_engine() -> OpsDeskEngine:
     global _engine, _settings
     with _init_lock:
         db_path = os.environ.get("OPSDESK_DB_PATH")
-        if _engine is None or (db_path and str(_engine.store.db_path) != str(Path(db_path))):
-            store = TicketStore(db_path) if db_path else TicketStore()
-            # 上传目录默认与数据库放在一起：data/uploads/
-            uploads = os.environ.get("OPSDESK_UPLOADS_DIR") or store.db_path.parent / "uploads"
+        pid = profiles.profile_id()
+        profile_db = profiles.db_path_for(pid)
+        stale = _engine is not None and (
+            (db_path and str(_engine.store.db_path) != str(Path(db_path)))
+            or getattr(_engine, "profile", "enterprise") != pid
+            or (not db_path and profile_db is not None and str(_engine.store.db_path) != str(profile_db))
+        )
+        if _engine is None or stale:
+            if db_path:
+                store = TicketStore(db_path)
+            elif profile_db is not None:
+                store = TicketStore(profile_db)
+            else:
+                store = TicketStore()
+            # 上传目录默认与数据库放在一起：data/uploads/（游戏版为 data/uploads_game/，与企业版隔离）
+            uploads = os.environ.get("OPSDESK_UPLOADS_DIR") or store.db_path.parent / profiles.profile(pid)["uploads_name"]
             _settings = SettingsStore(store)
-            _engine = OpsDeskEngine(kb=KnowledgeBase(uploads_dir=uploads), store=store, llm_provider=_settings.llm_config)
+            docs = profiles.docs_dir_for(pid) if (pid == "game" or os.environ.get("OPSDESK_DOCS_DIR")) else None
+            kb = KnowledgeBase(docs, uploads_dir=uploads) if docs else KnowledgeBase(uploads_dir=uploads)
+            _engine = OpsDeskEngine(kb=kb, store=store, llm_provider=_settings.llm_config, profile=pid)
         return _engine
 
 
@@ -420,10 +435,18 @@ def health() -> Dict[str, Any]:
         "refusal_threshold": REFUSAL_THRESHOLD,
         "llm_enabled": get_settings().llm_config() is not None,
         "sla_hours": SLA_HOURS,
+        "profile": profiles.profile_id(),
+        "profile_meta": profiles.public_meta(),
     }
     if not auth_enabled():  # 这个接口不需要登录，多人模式下不公开服务器路径
-        out["db_path"] = str(eng.store.db_path)
+        out["db_path"] = eng.store.db_path.name  # v0.5.1：只返回文件名，不暴露服务器上的完整路径
     return out
+
+
+@app.get("/api/config")
+def ui_config() -> Dict[str, Any]:
+    """前端启动时读取的场景包信息：标题、角色称呼、快捷问题、工单分类与团队。不含任何敏感配置。"""
+    return {"version": app.version, "profile": profiles.public_meta()}
 
 
 @app.get("/metrics", include_in_schema=False)
@@ -616,6 +639,12 @@ def _attach_draft_context(result: Dict[str, Any], session_id: Optional[str]) -> 
     candidates = [r["id"] for r in rows][-12:]
     trigger = [r["id"] for r in rows if r["id"] <= assistant_id][-2:]
     trigger = [i for i in trigger if i in candidates]
+    if not (stored.get("session_id") or "") and store.bind_draft_session(draft["draft_id"], session_id):
+        # v0.5.1：无会话时创建的草稿在会话中被沿用，补绑到当前会话，并按本轮重新计算可附带的原对话
+        stored.update(session_id=session_id, context_candidate_ids="", context_default_ids="")
+        draft["session_id"] = session_id
+    if (stored.get("session_id") or "") != session_id:
+        return  # 草稿属于其他会话：不改写它的原对话候选
     old_candidates = parse_ids(stored.get("context_candidate_ids"))
     old_defaults = parse_ids(stored.get("context_default_ids"))
     new_candidates = old_candidates or candidates
@@ -837,6 +866,7 @@ def _get_draft(draft_id: str, user: Optional[User]) -> Dict[str, Any]:
     draft = get_engine().store.get_draft(draft_id)
     if _own_only(user) and draft["requester_id"] != user.id:
         raise NotFound(f"草稿 {draft_id} 不存在")
+    _attach_meta("draft", [draft], "draft_id")
     return draft
 
 
@@ -883,6 +913,7 @@ def _confirm(draft_id: str, req: ConfirmRequest, user: Optional[User]) -> Dict[s
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     # 工单已落库，再发通知；通知失败不会回滚工单
+    _attach_meta("ticket", [ticket], "id")  # v0.5.2：游戏版通知里带上 UID / 区服等游戏信息
     hook = deliver(get_settings().webhook(), ticket)
     store.add_audit("系统", "webhook_delivery", ticket["id"], hook)
     return {"ok": True, "ticket": ticket, "webhook_status": hook["webhook_status"], "webhook": hook}
@@ -910,7 +941,19 @@ def list_drafts(status: Optional[str] = None, user: Optional[User] = ANY_ROLE) -
     drafts = store.list_drafts(status, user.id if _own_only(user) else None)
     for d in drafts:
         d["context_candidates"] = store.draft_context_candidates(d)
+    _attach_meta("draft", drafts, "draft_id")
     return {"drafts": drafts}
+
+
+def _attach_meta(kind: str, rows: List[Dict[str, Any]], key: str) -> None:
+    """游戏版：把 UID / 区服 / 设备 / 订单号与缺失字段附到草稿和工单上。企业版响应保持不变。"""
+    if not profiles.is_game() or not rows:
+        return
+    metas = get_engine().store.get_meta_many(kind, [r[key] for r in rows])
+    for r in rows:
+        meta = metas.get(r[key])
+        if meta:
+            r.update({k: v for k, v in meta.items() if k in ("game_meta", "missing_fields", "profile")})
 
 
 def _decorate_tickets(tickets: List[Dict[str, Any]], user: Optional[User] = None) -> List[Dict[str, Any]]:
@@ -938,6 +981,7 @@ def _decorate_tickets(tickets: List[Dict[str, Any]], user: Optional[User] = None
             bool(t["sla_due_at"]) and not t["first_reply_at"]
             and t["status"] not in FINISHED_STATUSES and t["sla_due_at"] < now
         )
+    _attach_meta("ticket", tickets, "id")
     return tickets
 
 
@@ -950,7 +994,7 @@ def list_tickets(
 ) -> Dict[str, Any]:
     if status and status not in TICKET_STATUSES:
         raise HTTPException(status_code=422, detail=f"无效的状态：{status}")
-    if category and category not in CATEGORIES:
+    if category and category not in profiles.categories():
         raise HTTPException(status_code=422, detail=f"无效的分类：{category}")
     if priority and priority not in PRIORITIES:
         raise HTTPException(status_code=422, detail=f"无效的优先级：{priority}")
@@ -1098,15 +1142,24 @@ def eval_report(user: Optional[User] = REVIEWER) -> Dict[str, Any]:
     return _eval_report()
 
 
+def _eval_paths():
+    if profiles.is_game():
+        base = EVAL_SUMMARY.parent
+        return base / "game_eval_summary.json", base / "game_holdout_summary.json"
+    return EVAL_SUMMARY, HOLDOUT_SUMMARY
+
+
 def _eval_report() -> Dict[str, Any]:
-    if not EVAL_SUMMARY.exists():
-        return {"available": False, "message": "尚未运行评测，请执行 python eval/run_eval.py"}
+    main_summary, holdout_summary = _eval_paths()
+    if not main_summary.exists():
+        cmd = "python eval/run_eval.py --profile game" if profiles.is_game() else "python eval/run_eval.py"
+        return {"available": False, "message": f"尚未运行评测，请执行 {cmd}", "profile": profiles.profile_id()}
     try:
-        data = json.loads(EVAL_SUMMARY.read_text(encoding="utf-8"))
-        holdout = json.loads(HOLDOUT_SUMMARY.read_text(encoding="utf-8")) if HOLDOUT_SUMMARY.exists() else None
+        data = json.loads(main_summary.read_text(encoding="utf-8"))
+        holdout = json.loads(holdout_summary.read_text(encoding="utf-8")) if holdout_summary.exists() else None
     except json.JSONDecodeError:
         raise HTTPException(status_code=500, detail="评测结果文件损坏")
-    return {"available": True, **data, "holdout": holdout}
+    return {"available": True, **data, "holdout": holdout, "profile": profiles.profile_id()}
 
 
 @app.post("/api/eval/run")
@@ -1115,10 +1168,15 @@ def run_eval(user: Optional[User] = ADMIN) -> Dict[str, Any]:
 
     if not _eval_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="评测正在运行，请稍候")
+    main_summary, holdout_summary = _eval_paths()
+    pid = profiles.profile_id()
     try:
-        harness.run(verbose=False, summary_path=EVAL_SUMMARY, report_path=EVAL_SUMMARY.with_name("eval_report.md"))
-        harness.run(harness.HOLDOUT_CASES_PATH, verbose=False, summary_path=HOLDOUT_SUMMARY,
-                    report_path=HOLDOUT_SUMMARY.with_name("holdout_report.md"))
+        harness.run(harness.GAME_CASES_PATH if pid == "game" else harness.CASES_PATH, verbose=False, summary_path=main_summary, report_path=main_summary.with_name(
+            "game_eval_report.md" if pid == "game" else "eval_report.md"), profile=pid)
+        harness.run(harness.HOLDOUT_CASES_PATH if pid != "game" else harness.GAME_HOLDOUT_CASES_PATH, verbose=False,
+                    summary_path=holdout_summary,
+                    report_path=holdout_summary.with_name("game_holdout_report.md" if pid == "game" else "holdout_report.md"),
+                    profile=pid)
     finally:
         _eval_lock.release()
     report = _eval_report()

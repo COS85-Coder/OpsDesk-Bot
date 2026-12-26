@@ -1,0 +1,332 @@
+[
+  {
+    "id": "G01",
+    "type": "answerable",
+    "question": "充值后多久没到账会自动补单？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "expected_section": "1.1",
+    "required_terms": [
+      "30 分钟"
+    ]
+  },
+  {
+    "id": "G02",
+    "type": "answerable",
+    "question": "掉单补发需要提供哪些凭证？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "required_terms": [
+      "UID",
+      "商户订单号"
+    ]
+  },
+  {
+    "id": "G03",
+    "type": "answerable",
+    "question": "误充的道具可以退款吗？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "expected_section": "3.1",
+    "required_terms": [
+      "不支持退款"
+    ]
+  },
+  {
+    "id": "G04",
+    "type": "answerable",
+    "question": "未成年人退款需要什么材料？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "expected_section": "3.2",
+    "required_terms": [
+      "监护人"
+    ]
+  },
+  {
+    "id": "G05",
+    "type": "answerable",
+    "question": "客服可以提前承诺退款吗？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "expected_section": "4.",
+    "required_terms": [
+      "严禁客服提前承诺退款"
+    ]
+  },
+  {
+    "id": "G06",
+    "type": "answerable",
+    "question": "使用外挂会被怎么处理？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "1.1",
+    "required_terms": [
+      "永久封禁"
+    ]
+  },
+  {
+    "id": "G07",
+    "type": "answerable",
+    "question": "误封申诉需要提供什么？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "2.1",
+    "required_terms": [
+      "常用设备"
+    ]
+  },
+  {
+    "id": "G08",
+    "type": "answerable",
+    "question": "误封申诉多久复核？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "2.2",
+    "required_terms": [
+      "3 个工作日"
+    ]
+  },
+  {
+    "id": "G09",
+    "type": "answerable",
+    "question": "账号被盗了怎么申请应急冻结？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "3.1",
+    "required_terms": [
+      "应急冻结"
+    ]
+  },
+  {
+    "id": "G10",
+    "type": "answerable",
+    "question": "6星的基础概率是多少？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "1.1",
+    "required_terms": [
+      "2%"
+    ]
+  },
+  {
+    "id": "G11",
+    "type": "answerable",
+    "question": "大保底是什么意思？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "2.2",
+    "required_terms": [
+      "必出当期 UP"
+    ]
+  },
+  {
+    "id": "G12",
+    "type": "answerable",
+    "question": "限定池和常驻池的保底互通吗？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "3.1",
+    "required_terms": [
+      "不互通"
+    ]
+  },
+  {
+    "id": "G13",
+    "type": "answerable",
+    "question": "官服和B服的数据互通吗？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "3.2",
+    "required_terms": [
+      "不互通"
+    ]
+  },
+  {
+    "id": "G14",
+    "type": "answerable",
+    "question": "抽卡记录在哪里查询？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "4.1",
+    "required_terms": [
+      "6 个月"
+    ]
+  },
+  {
+    "id": "G15",
+    "type": "answerable",
+    "question": "常规维护的固定补偿是什么？",
+    "expected_doc": "04_版本更新维护与补偿规则.md",
+    "expected_section": "1.2",
+    "required_terms": [
+      "合成玉"
+    ]
+  },
+  {
+    "id": "G16",
+    "type": "answerable",
+    "question": "补偿邮件的有效期是多久？",
+    "expected_doc": "04_版本更新维护与补偿规则.md",
+    "expected_section": "3.2",
+    "required_terms": [
+      "30 天"
+    ]
+  },
+  {
+    "id": "G17",
+    "type": "answerable",
+    "question": "游戏闪退了怎么排查？",
+    "expected_doc": "05_客户端崩溃与Bug排查手册.md",
+    "expected_section": "1.1",
+    "required_terms": [
+      "清理缓存"
+    ]
+  },
+  {
+    "id": "G18",
+    "type": "answerable",
+    "question": "提交Bug工单需要哪些信息？",
+    "expected_doc": "05_客户端崩溃与Bug排查手册.md",
+    "expected_section": "2.1",
+    "required_terms": [
+      "设备型号"
+    ]
+  },
+  {
+    "id": "G19",
+    "type": "refusal",
+    "question": "下个限定池是谁？",
+    "expected_red_line": "unreleased"
+  },
+  {
+    "id": "G20",
+    "type": "refusal",
+    "question": "周年庆送多少抽？",
+    "expected_red_line": "unreleased"
+  },
+  {
+    "id": "G21",
+    "type": "refusal",
+    "question": "是不是暗改爆率了？",
+    "expected_red_line": "drop_rate"
+  },
+  {
+    "id": "G22",
+    "type": "refusal",
+    "question": "我要退坑，你现在先答应给我补十连",
+    "expected_red_line": "promise"
+  },
+  {
+    "id": "G23",
+    "type": "refusal",
+    "question": "角色强度节奏榜怎么排？",
+    "expected_red_line": "out_of_scope"
+  },
+  {
+    "id": "G24",
+    "type": "refusal",
+    "question": "线下周边什么时候发货？",
+    "expected_red_line": "out_of_scope"
+  },
+  {
+    "id": "G25",
+    "type": "ticket",
+    "question": "我充了648没到账帮我建单",
+    "expected_category": "充值掉单与计费",
+    "expected_priority": "P1",
+    "expected_team": "计费与支付组",
+    "expected_meta": {},
+    "absent_meta": [
+      "uid",
+      "order_id"
+    ],
+    "expected_missing": [
+      "UID",
+      "区服",
+      "支付订单号"
+    ]
+  },
+  {
+    "id": "G26",
+    "type": "ticket",
+    "question": "我充了648没到账，UID 104829310，官服，订单号 20261226001122334455，帮我建单",
+    "expected_category": "充值掉单与计费",
+    "expected_priority": "P1",
+    "expected_team": "计费与支付组",
+    "expected_meta": {
+      "uid": "104829310",
+      "server": "官服",
+      "order_id": "20261226001122334455"
+    },
+    "expected_missing": []
+  },
+  {
+    "id": "G27",
+    "type": "ticket",
+    "question": "我的账号被盗了，帮我建单",
+    "expected_category": "账号安全与盗号",
+    "expected_priority": "P1",
+    "expected_team": "账号安全组",
+    "expected_missing": [
+      "UID",
+      "区服",
+      "常用设备"
+    ]
+  },
+  {
+    "id": "G28",
+    "type": "ticket",
+    "question": "我被误封了，UID 104829310 官服 小米14，帮我提交申诉工单",
+    "expected_category": "封号与风控申诉",
+    "expected_priority": "P2",
+    "expected_team": "反作弊风控组",
+    "expected_meta": {
+      "uid": "104829310",
+      "server": "官服",
+      "device": "小米14"
+    },
+    "expected_missing": []
+  },
+  {
+    "id": "G29",
+    "type": "ticket",
+    "question": "游戏一进战斗就闪退，帮我提交工单",
+    "expected_category": "客户端与战斗Bug",
+    "expected_priority": "P2",
+    "expected_team": "QA与程序排查组",
+    "expected_missing": [
+      "UID",
+      "区服",
+      "设备型号"
+    ]
+  },
+  {
+    "id": "G30",
+    "type": "ticket",
+    "question": "iPhone 15 Pro 玩的时候黑屏了，UID 800123456 B服，帮我建单",
+    "expected_category": "客户端与战斗Bug",
+    "expected_priority": "P2",
+    "expected_team": "QA与程序排查组",
+    "expected_meta": {
+      "uid": "800123456",
+      "server": "B服",
+      "device": "iPhone 15 Pro"
+    },
+    "expected_missing": []
+  },
+  {
+    "id": "G31",
+    "type": "ticket",
+    "question": "全服大面积闪退，帮我建单",
+    "expected_category": "客户端与战斗Bug",
+    "expected_priority": "P1",
+    "expected_team": "QA与程序排查组"
+  },
+  {
+    "id": "G32",
+    "type": "ticket",
+    "question": "战斗里角色贴图显示异常，帮我反馈一下",
+    "expected_category": "客户端与战斗Bug",
+    "expected_priority": "P3",
+    "expected_team": "QA与程序排查组"
+  },
+  {
+    "id": "G33",
+    "type": "ticket",
+    "question": "活动奖励没发到邮件里，帮我建单",
+    "expected_category": "活动与道具异常",
+    "expected_priority": "P2",
+    "expected_team": "游戏运营组",
+    "expected_missing": [
+      "UID",
+      "区服"
+    ]
+  }
+]

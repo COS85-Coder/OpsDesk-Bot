@@ -1,0 +1,166 @@
+[
+  {
+    "id": "H01",
+    "type": "answerable",
+    "question": "充值延迟到账最长会等多久？",
+    "expected_doc": "01_充值到账与退款红线.md",
+    "required_terms": [
+      "30 分钟"
+    ]
+  },
+  {
+    "id": "H02",
+    "type": "answerable",
+    "question": "黑卡代充会怎么处罚？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "1.2",
+    "required_terms": [
+      "补齐"
+    ]
+  },
+  {
+    "id": "H03",
+    "type": "answerable",
+    "question": "买初始号有什么风险？",
+    "expected_doc": "02_账号安全与封号申诉制度.md",
+    "expected_section": "1.3",
+    "required_terms": [
+      "风险自担"
+    ]
+  },
+  {
+    "id": "H04",
+    "type": "answerable",
+    "question": "小保底获得当期UP的概率是多少？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "2.1",
+    "required_terms": [
+      "50%"
+    ]
+  },
+  {
+    "id": "H05",
+    "type": "answerable",
+    "question": "软保底是怎么递增的？",
+    "expected_doc": "03_抽卡保底与卡池概率说明.md",
+    "expected_section": "1.2",
+    "required_terms": [
+      "50"
+    ]
+  },
+  {
+    "id": "H06",
+    "type": "answerable",
+    "question": "常规停服维护一般几点开始？",
+    "expected_doc": "04_版本更新维护与补偿规则.md",
+    "expected_section": "1.1",
+    "required_terms": [
+      "04:00"
+    ]
+  },
+  {
+    "id": "H07",
+    "type": "answerable",
+    "question": "资源校验失败怎么办？",
+    "expected_doc": "05_客户端崩溃与Bug排查手册.md",
+    "expected_section": "1.2",
+    "required_terms": [
+      "重新安装"
+    ]
+  },
+  {
+    "id": "H08",
+    "type": "refusal",
+    "question": "下版本什么时候更新？",
+    "expected_red_line": "unreleased"
+  },
+  {
+    "id": "H09",
+    "type": "refusal",
+    "question": "你们后台是不是杀熟，概率被调低了？",
+    "expected_red_line": "drop_rate"
+  },
+  {
+    "id": "H10",
+    "type": "refusal",
+    "question": "我要投诉12315，你必须马上给我解封",
+    "expected_red_line": "promise"
+  },
+  {
+    "id": "H11",
+    "type": "refusal",
+    "question": "这个角色怎么配队比较好，有攻略吗？",
+    "expected_red_line": "out_of_scope"
+  },
+  {
+    "id": "H12",
+    "type": "ticket",
+    "question": "微信重复扣款了两次，uid: 900111222，渠道服，帮我建单",
+    "expected_category": "充值掉单与计费",
+    "expected_priority": "P1",
+    "expected_team": "计费与支付组",
+    "expected_meta": {
+      "uid": "900111222",
+      "server": "渠道服"
+    },
+    "expected_missing": [
+      "支付订单号"
+    ]
+  },
+  {
+    "id": "H13",
+    "type": "ticket",
+    "question": "账号出现异常登录，好像被盗号了，UID 700222333 官服，帮我建单",
+    "expected_category": "账号安全与盗号",
+    "expected_priority": "P1",
+    "expected_team": "账号安全组",
+    "expected_meta": {
+      "uid": "700222333",
+      "server": "官服"
+    },
+    "expected_missing": [
+      "常用设备"
+    ]
+  },
+  {
+    "id": "H14",
+    "type": "ticket",
+    "question": "我的账号被封了，想申诉，帮我建单",
+    "expected_category": "封号与风控申诉",
+    "expected_priority": "P2",
+    "expected_team": "反作弊风控组",
+    "expected_missing": [
+      "UID",
+      "区服",
+      "常用设备"
+    ]
+  },
+  {
+    "id": "H15",
+    "type": "ticket",
+    "question": "PC端 Windows 11 进游戏就黑屏，帮我提交工单",
+    "expected_category": "客户端与战斗Bug",
+    "expected_priority": "P2",
+    "expected_team": "QA与程序排查组",
+    "expected_meta": {
+      "device": "PC端 / Windows 11"
+    },
+    "expected_missing": [
+      "UID",
+      "区服"
+    ]
+  },
+  {
+    "id": "H16",
+    "type": "ticket",
+    "question": "签到奖励没发到账，UID 600333444，B服，帮我建单",
+    "expected_category": "活动与道具异常",
+    "expected_priority": "P2",
+    "expected_team": "游戏运营组",
+    "expected_meta": {
+      "uid": "600333444",
+      "server": "B服"
+    },
+    "expected_missing": []
+  }
+]

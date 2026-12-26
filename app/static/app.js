@@ -7,6 +7,7 @@ const CATS = ["IT支持", "行政人事", "实验室合规", "信息安全", "�
 const TEAMS = { "IT支持": "IT 服务台", "行政人事": "人力资源部 / 行政部", "实验室合规": "EHS 部 / 实验室管理部", "信息安全": "信息安全部", "其他": "综合服务台" };
 const TSTATUS = { open: ["待处理", "amber"], in_progress: ["处理中", "cyan"], resolved: ["已解决", "green"], closed: ["已关闭", "dim"] };
 const NEXT = { open: ["in_progress", "resolved", "closed"], in_progress: ["resolved", "closed", "open"], resolved: ["closed", "in_progress"], closed: [] };
+const RED_LINE_BADGE = { unreleased: ["红线 · 未公开内容", "rose"], drop_rate: ["红线 · 概率质疑", "rose"], promise: ["红线 · 禁止承诺", "rose"], out_of_scope: ["红线 · 超范围", "rose"] };
 const REPLY = { answered: ["依据原文作答", "green"], refused: ["知识库没有依据", "rose"], ticket_draft: ["工单待您确认", "amber"], smalltalk: ["使用说明", "dim"] };
 const HOOK = { sent: ["通知已发送", "green"], failed: ["通知发送失败", "rose"], skipped: ["未发送通知", "dim"] };
 const ACTIONS = {
@@ -29,7 +30,8 @@ let ME = null; // 当前账号；单机模式下始终为 null
 const can = (...roles) => !ME || roles.includes(ME.role);
 const csrf = () => document.cookie.match(/(?:^|; )opsdesk_csrf=([^;]*)/)?.[1] || "";
 const roleBadge = (r) => `<span class="role r-${r}">${ROLES[r][0]}</span>`;
-const STARTERS = [
+let PROFILE = { id: "enterprise" };
+let STARTERS = [
   ["查制度", "请事假要找谁审批？"], ["查标准", "一线城市普通员工出差住宿标准是多少？"],
   ["报修", "我的笔记本电脑坏了，需要报修"], ["申请权限", "申请开通 VPN 权限"],
 ];
@@ -147,7 +149,8 @@ class Reply {
   final(p) {
     this.cites = p.citations || [];
     const m = $(".md", this.el); m.classList.remove("caret", "live"); m.innerHTML = answerHtml(p.answer, this.cites); this.live = null;
-    $(".status", this.el).innerHTML = REPLY[p.status] ? tag(REPLY[p.status]) : "";
+    const redBadge = p.status === "refused" && RED_LINE_BADGE[p.red_line];
+    $(".status", this.el).innerHTML = redBadge ? tag(redBadge) : REPLY[p.status] ? tag(REPLY[p.status]) : "";
     const x = $(".extra", this.el); x.innerHTML = "";
     if (this.cites.length) x.innerHTML = '<div class="cites">' + this.cites.map((c, i) => `<button type="button" data-doc="${esc(c.doc_name)}" data-sec="${esc(c.chunk_id)}"><span class="cite">${i + 1}</span><span class="n">${esc(c.doc_name)} · ${esc(c.section_title)}</span><span class="mono">${place(c)}</span></button>`).join("") + "</div>";
     if (p.draft) x.append(ticketCard(p.draft));
@@ -192,6 +195,15 @@ function ticketCard(d) {
     busy(true);
     try { await api(`/api/tickets/drafts/${d.draft_id}/cancel`, { json: { actor: who() } }); settle(d.draft_id, "cancelled"); } catch (e) { busy(false); toast(e.message); }
   };
+  if (d.game_meta || (d.missing_fields && d.missing_fields.length)) {
+    const meta = d.game_meta || {}, miss = d.missing_fields || [];
+    const fields = [["uid", "UID"], ["server", "区服"], ["device", "机型"], ["order_id", "支付订单号"]];
+    const box = document.createElement("div"); box.className = "gmeta" + (miss.length ? " warn" : "");
+    box.innerHTML = `<div class="gmeta-h"><b>游戏信息</b>${miss.length ? `<span class="tag c-amber">缺少 ${miss.length} 项</span>` : '<span class="tag c-green">信息齐全</span>'}</div>`
+      + `<div class="gmeta-f">${fields.map(([k, l]) => `<span class="${meta[k] ? "" : "miss"}"><small>${l}</small><b>${esc(meta[k] || "未提供")}</b></span>`).join("")}</div>`
+      + (miss.length ? `<p class="gmeta-w">确认提交前请补充：<b>${esc(miss.join("、"))}</b>。可以直接写进上方描述，系统不会替你编造 UID 或订单号。</p>` : "");
+    $(".tk-b", el).prepend(box);
+  }
   setState(el, d.status, d.ticket_id); return el;
 }
 function setState(el, st, id, hook) {
@@ -210,7 +222,9 @@ const stream = $("#stream"), scroller = $("#scroll");
 const near = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
 const bottom = () => (scroller.scrollTop = scroller.scrollHeight);
 function welcome() {
-  stream.innerHTML = `<div class="welcome"><h2>今天要处理什么？</h2><p>回答只依据公司制度原文，并标明出处。没有依据时会直接告诉您。</p><div class="starters">${STARTERS.map(([k, q]) => `<button type="button" data-q="${esc(q)}"><small>${k}</small><b>${esc(q)}</b>${icon("chev")}</button>`).join("")}</div></div>`;
+  const wt = PROFILE.welcome_title || "今天要处理什么？";
+  const wp = PROFILE.welcome_text || "回答只依据公司制度原文，并标明出处。没有依据时会直接告诉您。";
+  stream.innerHTML = `<div class="welcome"><h2>${esc(wt)}</h2><p>${esc(wp)}</p><div class="starters">${STARTERS.map(([k, q]) => `<button type="button" data-q="${esc(q)}"><small>${k}</small><b>${esc(q)}</b>${icon("chev")}</button>`).join("")}</div></div>`;
   $("#chat-title").textContent = "新会话"; $("#chat-meta").textContent = "";
 }
 const addUser = (t) => { const d = document.createElement("div"); d.className = "u"; d.innerHTML = "<div>" + esc(t) + "</div>"; stream.append(d); };
@@ -294,6 +308,16 @@ async function loadTickets() {
   } catch (e) { toast(e.message); }
 }
 
+function gameMetaBlock(t) {
+  const meta = t.game_meta || {}, miss = t.missing_fields || [];
+  if (!Object.values(meta).some(Boolean) && !miss.length && t.game_meta === undefined) return "";
+  if (t.game_meta === undefined && t.missing_fields === undefined) return "";
+  const fields = [["uid", "UID"], ["server", "区服"], ["device", "机型"], ["order_id", "支付订单号"]];
+  return `<div class="gmeta tk-gmeta${miss.length ? " warn" : ""}"><div class="gmeta-h"><b>游戏信息</b>${miss.length ? `<span class="tag c-amber">缺少 ${miss.length} 项</span>` : '<span class="tag c-green">信息齐全</span>'}</div>`
+    + `<div class="gmeta-f">${fields.map(([k, l]) => `<span class="${meta[k] ? "" : "miss"}"><small>${l}</small><b>${esc(meta[k] || "未提供")}</b></span>`).join("")}</div>`
+    + (miss.length ? `<p class="gmeta-w">待补充：<b>${esc(miss.join("、"))}</b></p>` : "") + "</div>";
+}
+
 /* ---------- 工单详情（站内回复闭环） ---------- */
 let TK = null;
 const ROLE_NAME = { employee: "提交人", agent: "处理人", admin: "管理员", auditor: "审计员" };
@@ -330,7 +354,7 @@ function renderTicket(d) {
     ["回复", `<span class="mono">${d.replies.length}</span> 条`], ["首次响应", slaText(t)],
   ].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
   const statusOk = can("admin") || (ME && ME.role === "agent" && t.assignee_team.split(" / ").includes(ME.department));
-  $("#tk-main").innerHTML = `<div class="tk-desc"><span class="dim">工单描述</span><pre>${esc(t.description)}</pre></div>
+  $("#tk-main").innerHTML = gameMetaBlock(t) + `<div class="tk-desc"><span class="dim">工单描述</span><pre>${esc(t.description)}</pre></div>
     <div class="tk-ops"><button type="button" class="btn sm" data-conv="${esc(t.id)}">${icon("kb")}查看共享的原对话</button>
     ${statusOk && NEXT[t.status].length ? `<select data-move="${esc(t.id)}" aria-label="变更状态"><option value="">变更状态</option>${NEXT[t.status].map((n) => `<option value="${n}">${TSTATUS[n][0]}</option>`).join("")}</select>` : ""}</div>`;
   renderThread(d);
@@ -675,8 +699,29 @@ $("#file").onchange = (e) => { [...e.target.files].forEach((f) => upload(f)); e.
 drop.addEventListener("dragenter", () => { depth++; drop.classList.add("over"); }); drop.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; drop.classList.remove("over"); } });
 drop.addEventListener("drop", (e) => { depth = 0; drop.classList.remove("over"); [...e.dataTransfer.files].forEach((f) => upload(f)); });
 for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => e.preventDefault());
+function applyProfile(pm) {
+  if (!pm) return;
+  PROFILE = pm;
+  if (pm.id !== "game") return;
+  document.title = pm.title;
+  document.body.classList.add("game");
+  if (pm.categories) { CATS.splice(0, CATS.length, ...pm.categories); }
+  if (pm.teams) { for (const k of Object.keys(TEAMS)) delete TEAMS[k]; Object.assign(TEAMS, pm.teams); }
+  if (pm.starters) STARTERS = pm.starters;
+  if (pm.input_placeholder) $("#input").placeholder = pm.input_placeholder;
+  if (pm.requester_default) $("#requester").value = pm.requester_default;
+  for (const [role, label] of Object.entries(pm.roles || {})) if (ROLES[role]) ROLES[role][0] = label;
+  $$(".brand small").forEach((e) => (e.textContent = "v0.5.2 · GameOps"));
+  $("#f-cat").innerHTML = opts("全部分类", CATS.map((c) => [c, c]));
+  $("#u-team").innerHTML = [...new Set(Object.values(TEAMS).flatMap((t) => t.split(" / ")))].map((t) => `<option>${t}</option>`).join("");
+  $("#u-role").innerHTML = Object.entries(ROLES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("");
+  const sub = $("#login-form p") || $(".login p"); if (sub) sub.textContent = pm.subtitle;
+}
 async function start() {
-  const me = await api("/api/auth/me").catch(() => ({ provider: "none" })); document.body.classList.remove("boot");
+  const me = await api("/api/auth/me").catch(() => ({ provider: "none" }));
+  const h0 = await api("/api/health").catch(() => null);
+  applyProfile(h0 && h0.profile_meta);
+  document.body.classList.remove("boot");
   if (me.provider !== "none") {
     if (!me.authenticated) return showLogin();
     ME = me.user; const tabs = TABS[ME.role], name = ME.display_name + (ME.department ? `（${ME.department}）` : "");

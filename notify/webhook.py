@@ -19,6 +19,19 @@ def _clip(text: Any, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+_GAME_FIELDS = (("uid", "UID"), ("server", "区服"), ("device", "机型"), ("order_id", "订单号"))
+
+
+def game_meta_line(ticket: Dict[str, Any]) -> str:
+    """v0.5.2：游戏版工单的游戏信息一行，只列出已提供的字段；企业版工单没有 game_meta，返回空串。"""
+    meta = ticket.get("game_meta") or {}
+    parts = [f"{label} {str(meta[key]).strip()}" for key, label in _GAME_FIELDS if str(meta.get(key) or "").strip()]
+    missing = [str(m) for m in (ticket.get("missing_fields") or []) if str(m).strip()]
+    if missing:
+        parts.append("待补充 " + "、".join(missing))
+    return "游戏信息：" + " · ".join(parts) if parts else ""
+
+
 def format_feishu(ticket: Dict[str, Any]) -> Dict[str, Any]:
     """飞书交互卡片。用户填写的内容一律用 plain_text，避免被当成 @所有人 等标记解析。"""
 
@@ -45,6 +58,8 @@ def format_feishu(ticket: Dict[str, Any]) -> Dict[str, Any]:
                     ],
                 },
                 {"tag": "hr"},
+                *([{"tag": "div", "text": {"tag": "plain_text", "content": _clip(game_meta_line(ticket), 300)}}]
+                  if game_meta_line(ticket) else []),
                 {"tag": "div", "text": {"tag": "plain_text", "content": _clip(ticket["description"], 1000)}},
             ],
         },
@@ -68,6 +83,7 @@ def format_wecom(ticket: Dict[str, Any]) -> Dict[str, Any]:
             f"> 受理团队：{ticket['assignee_team']}",
             f"> 提交人：{safe(ticket['requester'], 64)}",
             f"> 创建时间：{ticket['created_at']}",
+            *([f"> {safe(game_meta_line(ticket), 300)}"] if game_meta_line(ticket) else []),
             "",
             f"> {safe(ticket['description'], 800)}",
         ]
@@ -77,7 +93,12 @@ def format_wecom(ticket: Dict[str, Any]) -> Dict[str, Any]:
 
 def format_generic(ticket: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "title", "category", "priority", "assignee_team", "description", "requester", "status", "created_at")
-    return {"event": "ticket.created", "source": "opsdesk-bot", "ticket": {k: ticket.get(k) for k in keys}}
+    out = {"event": "ticket.created", "source": "opsdesk-bot", "ticket": {k: ticket.get(k) for k in keys}}
+    if ticket.get("game_meta") is not None:
+        out["ticket"]["game_meta"] = dict(ticket.get("game_meta") or {})
+        out["ticket"]["missing_fields"] = list(ticket.get("missing_fields") or [])
+        out["ticket"]["game_meta_text"] = game_meta_line(ticket)
+    return out
 
 
 FORMATTERS = {"feishu": format_feishu, "wecom": format_wecom, "generic": format_generic}

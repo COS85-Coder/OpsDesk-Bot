@@ -1,4 +1,4 @@
-# OpsDesk-Bot 0.4.0 —— 单容器部署
+# OpsDesk-Bot 0.5.2 —— 单容器部署
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

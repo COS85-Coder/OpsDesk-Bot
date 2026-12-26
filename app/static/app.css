@@ -359,3 +359,50 @@ body.boot > * { visibility: hidden; }
   .gaps-l { grid-template-columns: 1fr; }
   .gaps-h { flex-wrap: wrap; }
 }
+
+/* ======================= v0.5.0 GameOps ======================= */
+.gmeta { border: 1px solid var(--line, #2a3140); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.gmeta.warn { border-color: #d9a441; background: rgba(217, 164, 65, .08); }
+.gmeta-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.gmeta-f { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px 12px; }
+.gmeta-f span { display: flex; flex-direction: column; }
+.gmeta-f small { opacity: .7; }
+.gmeta-f .miss b { color: #e0a93b; }
+.gmeta-w { margin: 8px 0 0; color: #e0a93b; }
+body.game .brand .mark { color: #f0b45a; }
+
+/* ======================= v0.5.1 ======================= */
+.brand { min-width: 0; max-width: 100%; overflow: hidden; }
+.brand > div { min-width: 0; overflow: hidden; display: flex; align-items: baseline; }
+.brand b { flex: none; }
+.brand small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gmeta, .gmeta-w { overflow: visible; }
+.gmeta-w { white-space: normal; line-height: 1.6; }
+.tk-b textarea[data-f="description"] { min-height: 96px; }
+
+/* ======================= v0.5.2 ======================= */
+/* 游戏版版本号放到名称下方单独一行，完整显示且不会伸进右侧标题区 */
+body.game .rail .brand > div { flex-direction: column; align-items: flex-start; line-height: 1.25; }
+body.game .rail .brand small { margin-left: 0; font-size: 10px; max-width: 100%; overflow: visible; text-overflow: clip; }
+.tk-gmeta { margin: 0 0 12px; }
+
+
+/* v0.5.2 收尾：GameOps 品牌区预留完整宽度，版本标识独立显示 */
+body.game #app { grid-template-columns: 248px minmax(0,1fr) 0; }
+body.game #app.open { grid-template-columns: 248px minmax(0,1fr) 472px; }
+body.game .rail .brand { width: 100%; gap: 8px; }
+body.game .rail .brand > div {
+  flex: 1 1 auto; min-width: 0; overflow: visible;
+  display: flex; flex-direction: column; align-items: flex-start;
+  line-height: 1.2;
+}
+body.game .rail .brand b { font-size: 14px; white-space: nowrap; }
+body.game .rail .brand small {
+  display: block; margin: 2px 0 0; max-width: none;
+  font-size: 10.5px; letter-spacing: -.1px; line-height: 1.2;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+
+@media (max-width: 1240px) {
+  body.game #app.open { grid-template-columns: 248px minmax(0,1fr) 0; }
+}
