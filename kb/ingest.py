@@ -58,6 +58,29 @@ def decode_text(data: bytes) -> str:
     raise IngestError("无法识别文本编码，请另存为 UTF-8 后重试")
 
 
+def _decode_pdftotext(data: bytes) -> str:
+    """pdftotext 按 -enc UTF-8 输出。Windows 上若实际是 UTF-16 或 GBK，按字节特征改用对应编码。"""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:400]:
+        for enc in ("utf-16", "utf-16-le", "utf-16-be"):
+            try:
+                return data.decode(enc)
+            except UnicodeDecodeError:
+                continue
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("gb18030", errors="replace")
+
+
+def _cjk_count(text: str) -> int:
+    return sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+
+
+def _split_pdf_pages(text: str) -> List[str]:
+    pages = text.split("\f")
+    return pages[:-1] if pages and not pages[-1].strip() else pages
+
+
 def _pdf_pages_poppler(path: Path) -> List[str]:
     # path 永远是绝对路径，不会被当作命令行选项；不经过 shell
     try:
@@ -69,8 +92,7 @@ def _pdf_pages_poppler(path: Path) -> List[str]:
         raise IngestError("PDF 解析超时，请拆分后重试")
     if proc.returncode != 0:
         raise IngestError("PDF 无法解析，文件可能已损坏或加密")
-    pages = proc.stdout.decode("utf-8", errors="replace").split("\f")
-    return pages[:-1] if pages and not pages[-1].strip() else pages
+    return _split_pdf_pages(_decode_pdftotext(proc.stdout))
 
 
 def _pdf_pages_pypdf(path: Path) -> List[str]:
@@ -84,9 +106,33 @@ def _pdf_pages_pypdf(path: Path) -> List[str]:
         raise IngestError("PDF 无法解析，文件可能已损坏或加密")
 
 
+def _prefer_pypdf_if_poppler_garbled(pages: List[str], path: Path) -> List[str]:
+    """Windows 上的 pdftotext 可能把中文抽成乱码或问号，但分页还在。
+    这时改用 pypdf；pypdf 抽出的汉字更多才替换，避免误伤本来就没有汉字的 PDF。"""
+    joined = "\n".join(pages)
+    if "\ufffd" not in joined and _cjk_count(joined) > 0:
+        return pages
+    try:
+        alt = _pdf_pages_pypdf(path)
+    except IngestError:
+        return pages
+    if _cjk_count("\n".join(alt)) > _cjk_count(joined):
+        return alt
+    return pages
+
+
 def extract_pdf(path: Path) -> Tuple[List[str], List[int]]:
-    """返回 (行, 每行所在页码)。优先 pdftotext，未安装时（如 Windows）改用纯 Python 的 pypdf。"""
-    pages = _pdf_pages_poppler(path) if shutil.which("pdftotext") else _pdf_pages_pypdf(path)
+    """返回 (行, 每行所在页码)。优先 pdftotext，未安装时（如 Windows）改用纯 Python 的 pypdf。
+    pdftotext 存在但中文抽取乱码时，同样改用 pypdf。"""
+    if shutil.which("pdftotext"):
+        try:
+            pages = _prefer_pypdf_if_poppler_garbled(_pdf_pages_poppler(path), path)
+        except IngestError as exc:
+            if "超时" in str(exc):
+                raise
+            pages = _pdf_pages_pypdf(path)
+    else:
+        pages = _pdf_pages_pypdf(path)
     lines: List[str] = []
     page_no: List[int] = []
     for i, text in enumerate(pages, start=1):

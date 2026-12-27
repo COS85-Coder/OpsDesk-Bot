@@ -1,4 +1,5 @@
 @echo off
+set PYTHONUTF8=1
 chcp 65001 >nul
 cd /d "%~dp0"
 title OpsDesk-Bot v0.5.2
@@ -18,10 +19,21 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
-    echo [2/3] 正在通过清华镜像安装依赖（仅首次需要约 1 分钟）...
-    ".venv\Scripts\pip.exe" install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+)
+
+rem 上次安装中断时 .venv 可能已经存在但依赖没装全，所以每次都确认 uvicorn 能导入；缺了就重新安装
+".venv\Scripts\python.exe" -c "import uvicorn" >nul 2>nul
+if errorlevel 1 (
+    echo [2/3] 正在通过清华镜像安装依赖（仅首次或依赖缺失时需要，约 1 分钟）...
+    ".venv\Scripts\python.exe" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
     if errorlevel 1 (
         echo [错误] 依赖安装失败，请检查网络连接。
+        pause
+        exit /b 1
+    )
+    ".venv\Scripts\python.exe" -c "import uvicorn" >nul 2>nul
+    if errorlevel 1 (
+        echo [错误] 依赖安装后仍无法导入 uvicorn，请删除 .venv 文件夹后重新运行本脚本。
         pause
         exit /b 1
     )

@@ -1,4 +1,5 @@
 @echo off
+set PYTHONUTF8=1
 chcp 65001 >nul
 cd /d "%~dp0"
 title OpsDesk-Bot v0.5.2 游戏客服版
@@ -18,10 +19,21 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
-    echo [2/3] 正在通过清华镜像安装依赖（仅首次需要约 1 分钟）...
-    ".venv\Scripts\pip.exe" install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+)
+
+rem 上次安装中断时 .venv 可能已经存在但依赖没装全，所以每次都确认 uvicorn 能导入；缺了就重新安装
+".venv\Scripts\python.exe" -c "import uvicorn" >nul 2>nul
+if errorlevel 1 (
+    echo [2/3] 正在通过清华镜像安装依赖（仅首次或依赖缺失时需要，约 1 分钟）...
+    ".venv\Scripts\python.exe" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
     if errorlevel 1 (
         echo [错误] 依赖安装失败，请检查网络连接。
+        pause
+        exit /b 1
+    )
+    ".venv\Scripts\python.exe" -c "import uvicorn" >nul 2>nul
+    if errorlevel 1 (
+        echo [错误] 依赖安装后仍无法导入 uvicorn，请删除 .venv 文件夹后重新运行本脚本。
         pause
         exit /b 1
     )
@@ -54,8 +66,8 @@ if not "%OPSDESK_HOST%"=="127.0.0.1" if /i not "%OPSDESK_AUTH_PROVIDER%"=="local
     exit /b 1
 )
 
-echo [3/3] 正在启动 OpsDesk-Bot v0.5.2 游戏客服版（http://127.0.0.1:8000）...
+echo [3/3] 正在启动 OpsDesk-Bot v0.5.2 游戏客服版（http://127.0.0.1:8001）...
 echo 提示：关闭本窗口即可停止服务。
-start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
-".venv\Scripts\python.exe" -m uvicorn app.main:app --host %OPSDESK_HOST% --port 8000
+start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8001"
+".venv\Scripts\python.exe" -m uvicorn app.main:app --host %OPSDESK_HOST% --port 8001
 pause
